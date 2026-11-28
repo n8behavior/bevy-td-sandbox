@@ -25,6 +25,7 @@ use bevy::audio::Volume;
 use bevy::prelude::*;
 
 use crate::common::constants::{MAGNET_AURA_COLOR, TOWER_HP_COST_MULT};
+use crate::common::shapes::Shape;
 use crate::states::{GameState, PlayPhase};
 use crate::tower::components::*;
 use crate::tower::events::TowerFired;
@@ -97,6 +98,7 @@ fn register(mut registry: ResMut<TowerRegistry>) {
         cost: 200,
         color: Color::srgb(0.55, 0.4, 0.25),
         ui_color: Color::srgb(0.85, 0.6, 0.35),
+        shape: Shape::Hexagon,
         key: KeyCode::Digit7,
         special_label: "RELOAD",
         spawn_fn: |cmds| {

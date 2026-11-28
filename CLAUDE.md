@@ -33,6 +33,35 @@ commands.spawn(Sprite::from_color(Color::srgb(0.8, 0.2, 0.2), Vec2::new(20.0, 20
 // Sprite automatically requires Transform, Visibility, VisibilityClass, Anchor
 ```
 
+Each tower and enemy type declares a `Shape` (`src/common/shapes.rs`) in
+its blueprint. No two types share one; a test checks the registries.
+
+```rust
+registry.blueprints.push(TowerBlueprint {
+    name: "ScrapGun",
+    color: Color::srgb(0.7, 0.7, 0.3),
+    shape: Shape::Square,
+    // ...
+});
+registry.blueprints.push(EnemyBlueprint {
+    name: "Runner",
+    color: RUNNER_COLOR,
+    shape: Shape::Arrowhead, // shapes face +X, where the enemy walks
+    // ...
+});
+```
+
+Placement and `spawn_from_blueprint` insert the blueprint's `Shape`, and an
+`Insert<Shape>` observer sets `Sprite.image` to the shape's mask, which the
+sprite color tints. Anything else inserts a `Shape` with its sprite:
+
+```rust
+commands.spawn((Sprite::from_color(color, size), Shape::Circle));
+```
+
+Inserting a whole new `Sprite` drops the image: insert the `Shape` again in
+the same bundle. Change `Sprite.color`, not the sprite, for tints.
+
 ### Camera
 
 ```rust

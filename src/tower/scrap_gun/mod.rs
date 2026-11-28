@@ -4,6 +4,7 @@ use bevy::audio::Volume;
 use bevy::prelude::*;
 
 use crate::common::constants::{MAGNET_AURA_COLOR, TOWER_HP_COST_MULT};
+use crate::common::shapes::Shape;
 use crate::tower::components::*;
 use crate::tower::events::TowerFired;
 use crate::tower::upgrade::{Magnet, Primary, UpgradeTrack};
@@ -52,6 +53,7 @@ fn register(mut registry: ResMut<TowerRegistry>) {
         cost: 50,
         color: Color::srgb(0.7, 0.7, 0.3),
         ui_color: Color::srgb(0.95, 0.9, 0.4),
+        shape: Shape::Square,
         key: KeyCode::Digit1,
         special_label: "",
         spawn_fn: |cmds| {

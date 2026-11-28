@@ -5,6 +5,7 @@ use bevy::prelude::*;
 use crate::audio::{GameSound, PlaySound};
 use crate::common::constants::*;
 use crate::common::math::{angle_to_dir, rotate_toward};
+use crate::common::shapes::Shape;
 use crate::economy::components::ScrapDrop;
 use crate::enemy::components::{Enemy, Health, SlowEffect};
 use crate::grid::systems::grid_to_world_cfg;
@@ -199,7 +200,9 @@ pub(crate) fn spawn_projectile(
             target,
             source,
         },
+        // Every projectile is round; `visuals.size` stretches it.
         Sprite::from_color(visuals.color, visuals.size),
+        Shape::Circle,
         Transform::from_translation(tower_tf.translation + Vec3::Z * 0.5),
         TrailEmitter {
             timer: Timer::from_seconds(visuals.trail_interval, TimerMode::Repeating),

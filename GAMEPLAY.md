@@ -43,6 +43,31 @@ There are **20 waves** of increasing difficulty. Clear the last one and the run 
 | **Middle Mouse Drag** | Pan camera |
 | **Home** | Reset camera |
 
+## Shape Legend
+
+Each tower and enemy type has its own shape, so you can tell them apart at a glance. The build palette and the wave preview show each type's shape next to its name.
+
+| Tower | Shape |
+|-------|-------|
+| **Scrap Gun** | Square |
+| **Tar Pit** | Ring: the hole says enemies walk through it |
+| **Explosive** | Thick plus |
+| **Railgun** | Pill: a long barrel that turns to aim |
+| **Scrap Magnet** | Horseshoe, open at the top |
+| **Chain Lightning** | Diamond |
+| **Mortar** | Hexagon |
+
+| Enemy | Shape |
+|-------|-------|
+| **Shambler** | Circle |
+| **Runner** | Arrowhead, pointing where it runs |
+| **Brute** | Wedge (a triangle), pointing where it walks |
+| **Boss** | Star |
+
+- Every projectile is round. An Explosive shot is larger than a Scrap Gun shot, and a Railgun shot is a long ellipse that flies lengthwise.
+- Scrap drops are small gold squares.
+- Color shows the rest: a tower brightens with each upgrade tier and darkens as it takes damage. Rubble is grey and keeps its shape, so you can see what you are repairing.
+
 ## Towers
 
 Towers block enemy pathing (except Tar Pit), so placement is how you build your maze. You must always leave at least one path from every map edge to your pile.

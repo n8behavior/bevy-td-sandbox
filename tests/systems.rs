@@ -12,9 +12,10 @@ use bevy_td_sandbox::camera::components::{CameraController, ScreenShake};
 use bevy_td_sandbox::camera::systems::{apply_screen_shake, camera_reset};
 use bevy_td_sandbox::common::constants::{
     ENDLESS_STARTING_SCRAP, PAPER_COLOR, PILE_COLLECTOR_RANGE, PILE_COLOR, PILE_MAX_RADIUS,
-    PILE_PREVIEW_COLOR, PUDDLE_SLOW_FACTOR, RADIOACTIVE_DPS, SCRAP_MAGNET_RANGE, STARTING_SCRAP,
-    TILE_SIZE,
+    PILE_PREVIEW_COLOR, PUDDLE_SLOW_FACTOR, RADIOACTIVE_DPS, RUBBLE_TOWER_COLOR,
+    SCRAP_MAGNET_RANGE, STARTING_SCRAP, TILE_SIZE,
 };
+use bevy_td_sandbox::common::shapes::Shape;
 use bevy_td_sandbox::economy::components::ScrapDrop;
 use bevy_td_sandbox::economy::systems::on_enemy_died_spawn_drop;
 use bevy_td_sandbox::endless::resources::EndlessSpawner;
@@ -60,11 +61,12 @@ use bevy_td_sandbox::tower::explosive::ExplosivePlugin;
 use bevy_td_sandbox::tower::mortar::MortarPlugin;
 use bevy_td_sandbox::tower::mortar::components::ReloadKind;
 use bevy_td_sandbox::tower::placement::{
-    SelectedTower, SellText, confirm_tower_placement, reset_tower_serials, sell_tower,
-    sell_towers_under_pile, update_placing_tower,
+    SelectedTower, SellText, confirm_tower_placement, handle_tower_selection, reset_tower_serials,
+    sell_tower, sell_towers_under_pile, update_placing_tower,
 };
 use bevy_td_sandbox::tower::systems::{
-    default_fire_observer, scrap_magnet_collect, slow_aura, turret_state_machine,
+    default_fire_observer, on_tower_becomes_rubble, scrap_magnet_collect, slow_aura,
+    turret_state_machine,
 };
 use bevy_td_sandbox::tower::upgrade::{
     InspectedTower, Magnet, PanelSections, Primary, UpgradeApplied, UpgradeKind, UpgradeTrack,
@@ -73,8 +75,8 @@ use bevy_td_sandbox::tower::upgrade::{
 };
 use bevy_td_sandbox::ui::hud::*;
 use bevy_td_sandbox::ui::tower_menu::{
-    PaletteCost, TowerPaletteIndex, UNAFFORDABLE_COLOR, highlight_selected_tower,
-    setup_tower_palette, tint_palette_costs,
+    PaletteCost, TowerPaletteIndex, UNAFFORDABLE_COLOR, WavePreviewPanel, highlight_selected_tower,
+    setup_tower_palette, tint_palette_costs, update_wave_preview,
 };
 use bevy_td_sandbox::wave::resources::{WaveConfig, WaveManager};
 use bevy_td_sandbox::wave::systems::{
@@ -1059,9 +1061,11 @@ fn a_click_as_the_pile_grows_cannot_place_a_tower_on_it() {
     app.init_resource::<SelectedTower>();
     app.init_resource::<TowerSerials>();
     let mut registry = TowerRegistry::default();
-    registry
-        .blueprints
-        .push(test_tower_blueprint("ScrapGun", KeyCode::Digit1));
+    registry.blueprints.push(test_tower_blueprint(
+        "ScrapGun",
+        KeyCode::Digit1,
+        Shape::Square,
+    ));
     app.insert_resource(registry);
     app.add_systems(
         Update,
@@ -1430,6 +1434,7 @@ fn test_enemy_blueprint() -> bevy_td_sandbox::enemy::components::EnemyBlueprint 
         name: "Shambler",
         color: Color::WHITE,
         ui_color: Color::WHITE,
+        shape: Shape::Circle,
         spawn_fn: |cmds| {
             cmds.insert((
                 StealsScrap,
@@ -3164,12 +3169,13 @@ fn regression_66_diagonal_cross_chunk_mismatch() {
 /// What placing a tower of a `test_tower_blueprint` costs.
 const TEST_TOWER_COST: u32 = 10;
 
-fn test_tower_blueprint(name: &'static str, key: KeyCode) -> TowerBlueprint {
+fn test_tower_blueprint(name: &'static str, key: KeyCode, shape: Shape) -> TowerBlueprint {
     TowerBlueprint {
         name,
         cost: TEST_TOWER_COST,
         color: Color::WHITE,
         ui_color: Color::WHITE,
+        shape,
         key,
         special_label: "",
         spawn_fn: |_| {},
@@ -3177,9 +3183,11 @@ fn test_tower_blueprint(name: &'static str, key: KeyCode) -> TowerBlueprint {
 }
 
 /// App in Classic `Playing` (Building) that runs `confirm_tower_placement`,
-/// with a ScrapGun (index 0) and a Railgun (index 1) blueprint.
+/// with a ScrapGun (index 0) and a Railgun (index 1) blueprint. Shapes are
+/// on.
 fn placement_app() -> App {
     let mut app = test_app();
+    add_shapes(&mut app);
     insert_pile(&mut app, 10_000);
     app.init_state::<GameState>();
     app.add_sub_state::<PlayPhase>();
@@ -3188,12 +3196,16 @@ fn placement_app() -> App {
     app.init_resource::<SelectedTower>();
     app.init_resource::<TowerSerials>();
     let mut registry = TowerRegistry::default();
-    registry
-        .blueprints
-        .push(test_tower_blueprint("ScrapGun", KeyCode::Digit1));
-    registry
-        .blueprints
-        .push(test_tower_blueprint("Railgun", KeyCode::Digit4));
+    registry.blueprints.push(test_tower_blueprint(
+        "ScrapGun",
+        KeyCode::Digit1,
+        Shape::Square,
+    ));
+    registry.blueprints.push(test_tower_blueprint(
+        "Railgun",
+        KeyCode::Digit4,
+        Shape::Pill,
+    ));
     app.insert_resource(registry);
     app.add_systems(OnEnter(GameState::Playing), reset_tower_serials);
     app.add_systems(
@@ -3601,6 +3613,192 @@ fn regression_103_spending_during_a_wave_does_not_lose_the_run() {
         PlayPhase::Building
     );
     assert_eq!(app.world().resource::<WaveManager>().current_wave, 1);
+}
+
+// ---------------------------------------------------------------------------
+// Shapes: each tower, enemy and projectile shows its shape's image
+// ---------------------------------------------------------------------------
+
+#[test]
+fn tower_preview_shows_its_shape() {
+    let mut app = placement_app();
+    app.init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<InspectedTower>()
+        .add_systems(Update, handle_tower_selection);
+
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::Digit4);
+    app.update();
+
+    let preview = app.world().resource::<SelectedTower>().entity.unwrap();
+    assert_eq!(
+        app.world().get::<TowerState>(preview),
+        Some(&TowerState::Placing)
+    );
+    assert_eq!(sprite_image(&app, preview), shape_image(&app, Shape::Pill));
+}
+
+#[test]
+fn placed_tower_and_the_next_preview_show_their_shape() {
+    let mut app = placement_app();
+    let tower = place_tower(&mut app, 1, IVec2::new(8, 9));
+    // Placement replaces the whole Sprite of the preview.
+    assert_eq!(sprite_image(&app, tower), shape_image(&app, Shape::Pill));
+
+    let next_preview = app.world().resource::<SelectedTower>().entity.unwrap();
+    assert_ne!(next_preview, tower);
+    assert_eq!(
+        sprite_image(&app, next_preview),
+        shape_image(&app, Shape::Pill)
+    );
+}
+
+#[test]
+fn rubble_tower_keeps_its_shape() {
+    let mut app = placement_app();
+    app.add_systems(Update, on_tower_becomes_rubble);
+    let tower = place_tower(&mut app, 1, IVec2::new(8, 9));
+
+    *app.world_mut().get_mut::<TowerState>(tower).unwrap() = TowerState::Rubble;
+    app.update();
+
+    let sprite = app.world().get::<Sprite>(tower).unwrap();
+    assert_eq!(sprite.color, RUBBLE_TOWER_COLOR);
+    assert_eq!(sprite.image, shape_image(&app, Shape::Pill));
+}
+
+#[test]
+fn enemy_from_blueprint_shows_its_shape() {
+    let mut app = enemy_app();
+    add_shapes(&mut app);
+    for (name, shape) in [("Shambler", Shape::Circle), ("Runner", Shape::Arrowhead)] {
+        let enemy = spawn_enemy(&mut app, name, 1);
+        assert_eq!(
+            sprite_image(&app, enemy),
+            shape_image(&app, shape),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn projectile_is_round_and_faces_its_flight() {
+    let mut app = firing_app();
+    add_shapes(&mut app);
+    let tower = TowerBuilder::turret().spawn(&mut app);
+    let enemy = EnemyBuilder::new()
+        .health(50.0, 50.0)
+        .at(Vec3::new(0.0, 100.0, 0.0))
+        .spawn(&mut app);
+
+    fire(&mut app, tower, enemy, 5.0);
+    let projectile = app
+        .world_mut()
+        .query_filtered::<Entity, With<Projectile>>()
+        .single(app.world())
+        .unwrap();
+    assert_eq!(
+        sprite_image(&app, projectile),
+        shape_image(&app, Shape::Circle)
+    );
+
+    app.update();
+    let forward = app.world().get::<Transform>(projectile).unwrap().rotation * Vec3::X;
+    assert!(
+        forward.abs_diff_eq(Vec3::Y, 1e-4),
+        "faces the enemy above it: {forward}"
+    );
+}
+
+/// The children of `row`: its shape icon, then its text.
+fn icon_and_text(app: &App, row: Entity) -> (ImageNode, String) {
+    let children = app.world().get::<Children>(row).expect("row has children");
+    assert_eq!(children.len(), 2, "an icon and a text");
+    let icon = app
+        .world()
+        .get::<ImageNode>(children[0])
+        .expect("icon first");
+    let text = app.world().get::<Text>(children[1]).expect("then text");
+    (icon.clone(), text.0.clone())
+}
+
+#[test]
+fn tower_palette_shows_each_shape_next_to_its_name() {
+    let mut app = ui_app();
+    add_shapes(&mut app);
+    let mut registry = TowerRegistry::default();
+    for (name, key, shape) in [
+        ("ScrapGun", KeyCode::Digit1, Shape::Square),
+        ("TarPit", KeyCode::Digit2, Shape::Ring),
+    ] {
+        let mut blueprint = test_tower_blueprint(name, key, shape);
+        blueprint.ui_color = Color::srgb(0.1, 0.2, 0.3);
+        registry.blueprints.push(blueprint);
+    }
+    app.insert_resource(registry);
+    app.world_mut()
+        .run_system_once(setup_tower_palette)
+        .unwrap();
+
+    let mut rows: Vec<(usize, Entity)> = app
+        .world_mut()
+        .query::<(&TowerPaletteIndex, Entity)>()
+        .iter(app.world())
+        .map(|(index, row)| (index.0, row))
+        .collect();
+    rows.sort();
+    assert_eq!(rows.len(), 2);
+    for ((_, row), (name, shape)) in rows
+        .into_iter()
+        .zip([("ScrapGun", Shape::Square), ("TarPit", Shape::Ring)])
+    {
+        let (icon, text) = icon_and_text(&app, row);
+        assert_eq!(icon.image, shape_image(&app, shape), "{name}");
+        assert_eq!(icon.color, Color::srgb(0.1, 0.2, 0.3), "{name}: ui_color");
+        assert!(text.contains(name), "{text:?}");
+    }
+}
+
+#[test]
+fn wave_preview_shows_each_shape_next_to_its_name() {
+    use bevy_td_sandbox::wave::resources::WaveEnemy;
+
+    let mut app = ui_app();
+    add_shapes(&mut app);
+    app.init_resource::<HudState>();
+    let mut registry = EnemyRegistry::default();
+    registry.blueprints.push(test_enemy_blueprint()); // A Shambler circle.
+    app.insert_resource(registry);
+    let mut waves = test_wave_manager();
+    waves.waves.push(WaveConfig {
+        enemies: vec![WaveEnemy {
+            enemy_blueprint: "Shambler",
+            count: 3,
+        }],
+        spawn_interval: 1.5,
+    });
+    app.insert_resource(waves);
+    let panel = app
+        .world_mut()
+        .spawn((WavePreviewPanel, Visibility::Hidden))
+        .id();
+
+    app.world_mut()
+        .run_system_once(update_wave_preview)
+        .unwrap();
+
+    let rows: Vec<Entity> = app
+        .world()
+        .get::<Children>(panel)
+        .unwrap()
+        .iter()
+        .filter(|&row| app.world().get::<Children>(row).is_some())
+        .collect();
+    assert_eq!(rows.len(), 1, "one row for the Shamblers");
+    let (icon, text) = icon_and_text(&app, rows[0]);
+    assert_eq!(icon.image, shape_image(&app, Shape::Circle));
+    assert_eq!(text, " 3x Shambler");
 }
 
 // ---------------------------------------------------------------------------

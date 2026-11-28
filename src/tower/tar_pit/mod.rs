@@ -1,6 +1,7 @@
 use bevy::prelude::*;
 
 use crate::common::constants::MAGNET_AURA_COLOR;
+use crate::common::shapes::Shape;
 use crate::tower::components::*;
 use crate::tower::upgrade::{Magnet, Primary, UpgradeTrack};
 
@@ -21,6 +22,7 @@ fn register(mut registry: ResMut<TowerRegistry>) {
         cost: 75,
         color: Color::srgb(0.3, 0.25, 0.2),
         ui_color: Color::srgb(0.7, 0.55, 0.35),
+        shape: Shape::Ring,
         key: KeyCode::Digit2,
         special_label: "SLOW",
         spawn_fn: |cmds| {

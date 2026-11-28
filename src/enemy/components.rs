@@ -18,6 +18,7 @@ use bevy::ecs::system::EntityCommands;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 
+use crate::common::shapes::Shape;
 use crate::records::DamageSource;
 
 // ---------------------------------------------------------------------------
@@ -190,7 +191,7 @@ pub struct AttacksTowers {
 /// push one of these into `EnemyRegistry` during startup. Mirrors
 /// `tower::components::TowerBlueprint`.
 ///
-/// Blueprints carry **only registry metadata** (name, colors). All
+/// Blueprints carry **only registry metadata** (name, colors, shape). All
 /// gameplay components are inserted by `spawn_fn` so each enemy can opt
 /// in or out freely. A "Ghost" enemy that can't take damage simply omits
 /// `Health` from its `spawn_fn`.
@@ -200,6 +201,10 @@ pub struct EnemyBlueprint {
     pub color: Color,
     /// Contrast color for end-of-run kill counts and other panel UI.
     pub ui_color: Color,
+    /// Silhouette on the field and in the wave preview. No two tower or
+    /// enemy types share one. `spawn_from_blueprint` inserts it after
+    /// `spawn_fn`, so it shows on the Sprite that `spawn_fn` inserts.
+    pub shape: Shape,
     /// Inserts every gameplay component (markers, Sprite, Health,
     /// MoveSpeed, capabilities, etc.) onto the freshly spawned entity.
     pub spawn_fn: fn(&mut EntityCommands),
@@ -250,6 +255,7 @@ mod tests {
             name: "TestEnemy",
             color: Color::WHITE,
             ui_color: Color::WHITE,
+            shape: Shape::Circle,
             spawn_fn: |_| {},
         });
         assert!(reg.lookup("TestEnemy").is_some());

@@ -3,8 +3,9 @@
 //! `spawn_from_blueprint` inserts the bare scaffolding every enemy needs
 //! (the `Enemy` marker, `EnemyName`, transform, pathfinding agent
 //! components, spawn animation, jitter), then runs the blueprint's
-//! `spawn_fn` to insert all gameplay components, then triggers
-//! `EnemySpawned` so per-capability observers can apply wave scaling.
+//! `spawn_fn` to insert all gameplay components, then inserts the
+//! blueprint's `Shape`, then triggers `EnemySpawned` so per-capability
+//! observers can apply wave scaling.
 //!
 //! No `Sprite`, `Health`, `MoveSpeed`, or `LootValue` are inserted by the
 //! shared helper — those are blueprint concerns. A "Ghost" enemy can omit
@@ -57,6 +58,8 @@ pub fn spawn_from_blueprint(
         .id();
 
     (blueprint.spawn_fn)(&mut commands.entity(entity));
+    // After `spawn_fn`, so the shape shows on the Sprite it inserted.
+    commands.entity(entity).insert(blueprint.shape);
     commands.trigger(EnemySpawned { entity, wave });
 
     entity

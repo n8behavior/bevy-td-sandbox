@@ -13,6 +13,7 @@ use bevy::prelude::*;
 use serde::Deserialize;
 
 use crate::camera::components::ScreenShake;
+use crate::common::shapes::Shape;
 use crate::enemy::components::*;
 use crate::enemy::events::EnemyDied;
 use crate::tuning::{Tuned, TuningData, embedded_tuning, require_positive};
@@ -62,6 +63,7 @@ fn register(mut registry: ResMut<EnemyRegistry>) {
         name: "Boss",
         color: BOSS_COLOR,
         ui_color: BOSS_UI_COLOR,
+        shape: Shape::Star,
         spawn_fn: |cmds| {
             cmds.insert((
                 Boss,
