@@ -4295,6 +4295,8 @@ fn assert_blast_scaled(name: &'static str, hp_fraction: f32, effectiveness: f32)
     insert_pile(&mut app, 0);
     app.init_resource::<TowerRegistry>();
     app.init_resource::<PanelSections>();
+    // The reload of a tower file reads the selection.
+    app.init_resource::<SelectedTower>();
     app.add_plugins((ExplosivePlugin, MortarPlugin));
     app.add_observer(default_fire_observer);
     app.add_systems(Update, turret_state_machine);
