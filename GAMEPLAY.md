@@ -63,7 +63,7 @@ Towers block enemy pathing (except Tar Pit), so placement is how you build your 
 
 **Scrap Magnet** deals no damage but pulls enemies toward it and has the widest scrap collection range of any tower (90 units vs 30 for other towers).
 
-**Chain Lightning** arcs between clustered enemies — each bounce does 70% of the previous hit's damage. Arc range increases with upgrades (60 → 80 → 100 units).
+**Chain Lightning** arcs between clustered enemies — each bounce does 70% of the previous hit's damage. Arc range increases with upgrades (60 → 80 → 100 units). It pierces armor: every hop deals its full damage to an armored Boss.
 
 **Mortar** is heavy artillery. Its turret cooldown is only 0.5s, but after every shot it reloads for 3.0s, and the cooldown runs out during the reload — so in practice it fires once per reload. Upgrade the reload with **L** (see [Mortar Reload Upgrades](#mortar-reload-upgrades)).
 
@@ -195,7 +195,7 @@ Every boss has **all three traits**:
 | Trait | Effect | Counter |
 |-------|--------|---------|
 | **Regeneration** | Heals +5 HP/sec | Sustained DPS — don't rely on chip damage |
-| **Armor** | -5 damage per projectile or blast hit (minimum 1) | High-damage towers (Railgun, Explosive, Mortar). Chain Lightning and radioactive terrain ignore armor |
+| **Armor** | -5 damage per projectile or blast hit (minimum 1). Chain Lightning pierces armor, and radioactive terrain ignores it | Chain Lightning and high-damage towers (Railgun, Explosive, Mortar) |
 | **Splitting** | Spawns 3 Shamblers on death | Keep defenses up after the boss drops |
 
 Boss HP scales with wave progression like regular enemies (+15% per wave), so the wave-20 boss has nearly 4x the base HP.

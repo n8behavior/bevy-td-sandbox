@@ -138,7 +138,7 @@ pub fn chain_lightning_fire(
 
         for &(entity, pos, damage) in &chain_targets {
             if let Ok((_, mut health, _, name)) = enemies.get_mut(entity) {
-                // Chain Lightning ignores armor (see #104).
+                // Chain Lightning pierces armor, by design (#104).
                 damage_enemy(
                     entity,
                     name.map(|n| n.0),
