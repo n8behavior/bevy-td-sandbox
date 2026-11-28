@@ -167,27 +167,7 @@ pub fn update_indicator(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dev::DevPlugin;
-    use crate::test_helpers::test_app;
-
-    fn dev_app() -> App {
-        let mut app = test_app();
-        app.insert_resource(ButtonInput::<KeyCode>::default());
-        app.add_plugins(DevPlugin);
-        app.update();
-        app
-    }
-
-    /// Presses and releases `key` across one frame.
-    fn tap(app: &mut App, key: KeyCode) {
-        app.world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .press(key);
-        app.update();
-        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
-        keys.release(key);
-        keys.clear();
-    }
+    use crate::dev::test_support::{dev_app, tap};
 
     fn key_list_display(app: &mut App) -> Display {
         app.world_mut()
