@@ -2013,6 +2013,9 @@ fn endless_spawn_app() -> App {
         last_radius_int: 0,
     });
     app.insert_resource(config);
+    // A system parameter. Without it, each FixedUpdate step panics, and one
+    // runs only when the updates take long enough, so the tests flaked.
+    app.init_resource::<bevy_td_sandbox::enemy::components::EnemyRegistry>();
 
     // Spawn a grid entity (required by the system's grid_query).
     let settings = GridSettingsBuilder::new_2d(40, 32)
