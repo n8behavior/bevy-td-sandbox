@@ -501,12 +501,6 @@ fn assert_pile_unchanged(app: &App, total: u32, cells: &HashSet<UVec3>) {
     assert_eq!(&pile_cells(app), cells, "pile cells");
 }
 
-fn press_key(app: &mut App, key: KeyCode) {
-    app.world_mut()
-        .resource_mut::<ButtonInput<KeyCode>>()
-        .press(key);
-}
-
 /// The pile and the wallet both start at `RADIUS_1`, so any spending that
 /// sized the pile would shrink it to its center cell.
 #[test]
@@ -549,7 +543,6 @@ fn assert_upgrade_leaves_the_pile<K: UpgradeKind>() {
     let cells = pile_cells(&app);
 
     press_key(&mut app, K::KEY);
-    app.update();
 
     assert_eq!(
         app.world().get::<UpgradeTrack<K>>(tower).unwrap().tier,
@@ -608,7 +601,6 @@ fn repair_leaves_the_pile() {
     let cells = pile_cells(&app);
 
     press_key(&mut app, KeyCode::KeyR);
-    app.update();
 
     assert_eq!(
         app.world().get::<TowerHealth>(tower).unwrap().current,
