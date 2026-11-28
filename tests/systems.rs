@@ -16,12 +16,15 @@ use bevy_td_sandbox::common::constants::{
     TILE_SIZE,
 };
 use bevy_td_sandbox::economy::components::ScrapDrop;
+use bevy_td_sandbox::economy::systems::on_enemy_died_spawn_drop;
 use bevy_td_sandbox::endless::resources::EndlessSpawner;
 use bevy_td_sandbox::endless::systems::endless_check_game_over;
 use bevy_td_sandbox::endless::systems::endless_spawn_enemies;
 use bevy_td_sandbox::enemy::EnemyPlugin;
 use bevy_td_sandbox::enemy::components::*;
-use bevy_td_sandbox::enemy::systems::{enemy_escaped, enemy_reached_pile};
+use bevy_td_sandbox::enemy::systems::{
+    attacks_towers_system, check_enemy_death, enemy_escaped, enemy_reached_pile,
+};
 use bevy_td_sandbox::grid::components::GridCell;
 use bevy_td_sandbox::grid::systems::grid_to_world_cfg;
 use bevy_td_sandbox::pathfinding::GridChanged;
@@ -38,9 +41,13 @@ use bevy_td_sandbox::projectile::systems::{
     on_projectile_hit_burst, on_projectile_hit_damage, on_projectile_hit_particles,
     on_projectile_hit_splash, projectile_hit_detection, projectile_movement,
 };
-use bevy_td_sandbox::records::{DamageDealt, DamageSource};
+use bevy_td_sandbox::records::{
+    Collector, DamageDealt, DamageSource, EnemyKilled, ScrapCollected, ScrapStolen, TowerDamaged,
+    TowerPlaced, TowerSold,
+};
 use bevy_td_sandbox::shader::{CircleMaterial, CircleMesh};
 use bevy_td_sandbox::states::{GameMode, GameState, PlayPhase};
+use bevy_td_sandbox::stats::resources::RunStats;
 use bevy_td_sandbox::terrain::components::{Terrain, TerrainMap};
 use bevy_td_sandbox::terrain::systems::{apply_puddle_slow, apply_radioactive_damage};
 use bevy_td_sandbox::test_helpers::*;
@@ -658,6 +665,7 @@ fn collecting_a_drop_adds_its_value_to_the_growth_total() {
         ScrapDrop {
             value: 1,
             lifetime: Timer::from_seconds(10.0, TimerMode::Once),
+            dropped_by: None,
         },
         Transform::default(),
     ));
@@ -701,6 +709,7 @@ fn drop_on_pile(app: &mut App, value: u32) {
         ScrapDrop {
             value,
             lifetime: Timer::from_seconds(10.0, TimerMode::Once),
+            dropped_by: None,
         },
         Transform::from_translation(center.extend(0.0)),
     ));
@@ -791,7 +800,7 @@ fn nav_at(app: &mut App, cell: IVec2) -> Option<Nav> {
 }
 
 /// Spawns a placed, path-blocking tower on `cell` that cost `cost`, and
-/// makes its cell impassable.
+/// makes its cell impassable. Like a placed tower, it has a `TowerId`.
 fn spawn_blocking_tower(app: &mut App, cell: IVec2, state: TowerState, cost: u32) -> Entity {
     let tower = app
         .world_mut()
@@ -799,6 +808,11 @@ fn spawn_blocking_tower(app: &mut App, cell: IVec2, state: TowerState, cost: u32
             Tower,
             state,
             GridCell { coord: cell },
+            TowerId {
+                kind: "TestTower",
+                serial: 1,
+                cell,
+            },
             TowerCost(cost),
             BlocksNav,
             Transform::default(),
@@ -860,6 +874,39 @@ fn pile_sells_the_towers_it_grows_over() {
     assert_eq!(app.world().resource::<GridChanges>().0, 2, "one per sale");
     assert_eq!(app.world().resource::<InspectedTower>().0, None);
     assert_eq!(sell_texts(&mut app), ["+120", "+60"]);
+}
+
+/// A sale by the pile growing over a tower ends the tower's record, as a
+/// right-click sale does.
+#[test]
+fn pile_growing_over_a_tower_writes_tower_sold() {
+    let mut app = tower_sale_app(STARTING_SCRAP);
+    let center = test_grid_config().center().truncate().as_ivec2();
+    let active_cell = center + IVec2::X;
+    let rubble_cell = center + IVec2::Y;
+    spawn_blocking_tower(&mut app, active_cell, TowerState::Active, 100);
+    spawn_blocking_tower(&mut app, rubble_cell, TowerState::Rubble, 200);
+    spawn_blocking_tower(&mut app, center + IVec2::new(5, 0), TowerState::Active, 100);
+    app.update();
+    assert!(
+        take_messages::<TowerSold>(&mut app).is_empty(),
+        "no growth yet"
+    );
+
+    app.world_mut().resource_mut::<PileGrowth>().total = RADIUS_1;
+    app.update();
+
+    let mut sold: Vec<(IVec2, u32)> = take_messages::<TowerSold>(&mut app)
+        .iter()
+        .map(|s| (s.tower.cell, s.refund))
+        .collect();
+    sold.sort_by_key(|&(cell, _)| (cell.x, cell.y));
+    let mut expected = vec![(active_cell, 60), (rubble_cell, 120)];
+    expected.sort_by_key(|&(cell, _)| (cell.x, cell.y));
+    assert_eq!(
+        sold, expected,
+        "one record per tower sold, none for the far one"
+    );
 }
 
 /// Puts a window and a 2D camera over the 40x32 test grid, with the cursor
@@ -1246,6 +1293,7 @@ fn wave_does_not_resolve_with_drops() {
     app.world_mut().spawn(ScrapDrop {
         value: 10,
         lifetime: Timer::from_seconds(10.0, TimerMode::Once),
+        dropped_by: None,
     });
     app.update();
     app.update();
@@ -2429,10 +2477,12 @@ fn hud_updates_scrap_texts() {
     app.world_mut().spawn(ScrapDrop {
         value: 10,
         lifetime: Timer::from_seconds(5.0, TimerMode::Once),
+        dropped_by: None,
     });
     app.world_mut().spawn(ScrapDrop {
         value: 5,
         lifetime: Timer::from_seconds(5.0, TimerMode::Once),
+        dropped_by: None,
     });
     app.world_mut().spawn((Enemy, StolenScrap(7)));
 
@@ -2709,6 +2759,7 @@ fn endless_game_over_blocked_by_drops() {
     app.world_mut().spawn(ScrapDrop {
         value: 10,
         lifetime: Timer::from_seconds(10.0, TimerMode::Once),
+        dropped_by: None,
     });
     app.update();
     app.update();
@@ -2741,6 +2792,7 @@ fn endless_game_over_blocked_by_drops_and_enemies() {
     app.world_mut().spawn(ScrapDrop {
         value: 5,
         lifetime: Timer::from_seconds(10.0, TimerMode::Once),
+        dropped_by: None,
     });
     app.world_mut().spawn((Enemy, EnemyState::Approaching));
     app.update();
@@ -2780,6 +2832,10 @@ fn endless_spawn_app() -> App {
         spawn_timer: Timer::from_seconds(1.5, TimerMode::Repeating),
         enemies_spawned: 0,
     });
+
+    // The system needs a registry whenever a fixed tick runs, which a slow
+    // update allows.
+    app.init_resource::<EnemyRegistry>();
 
     // Empty edge cells and pile state by default (tests override as needed).
     app.insert_resource(EdgeCells(Vec::new()));
@@ -4084,4 +4140,482 @@ fn lethal_projectile_hit_marks_enemy_dying_in_the_same_update() {
         "a lethal hit should mark the enemy dying in the same update"
     );
     assert!(app.world().get::<DeathAnimation>(enemy).is_some());
+}
+
+// ---------------------------------------------------------------------------
+// EnemyKilled: the hit that takes the last health gets the kill
+// ---------------------------------------------------------------------------
+
+/// `firing_app` plus the death check, after hit detection as in the game.
+fn kill_app() -> App {
+    let mut app = firing_app();
+    app.add_systems(Update, check_enemy_death.after(projectile_hit_detection));
+    app
+}
+
+/// A `ProjectileHit` on `target` at the origin, from `source`.
+fn hit_from(source: DamageSource, target: Entity, damage: f32) -> ProjectileHit {
+    ProjectileHit {
+        source,
+        ..projectile_hit(target, Vec3::ZERO, damage, None)
+    }
+}
+
+#[test]
+fn projectile_kill_writes_enemy_killed() {
+    let mut app = kill_app();
+    let id = TowerId {
+        kind: "ScrapGun",
+        serial: 2,
+        cell: IVec2::new(4, 5),
+    };
+    let tower = TowerBuilder::turret().id(id).spawn(&mut app);
+    let enemy = EnemyBuilder::new()
+        .health(12.0, 50.0)
+        .named("Runner")
+        .with_sprite()
+        .at(Vec3::new(3.0, 0.0, 0.0))
+        .spawn(&mut app);
+    // Its drop is its loot plus the scrap it stole.
+    app.world_mut()
+        .entity_mut(enemy)
+        .insert((LootValue(8), StolenScrap(3)));
+
+    fire(&mut app, tower, enemy, 20.0);
+    app.update();
+
+    let kills = read_messages::<EnemyKilled>(&app);
+    assert_eq!(kills.len(), 1, "{kills:?}");
+    let kill = kills[0];
+    assert_eq!(kill.enemy, enemy);
+    assert_eq!(kill.kind, Some("Runner"));
+    assert_eq!(kill.killer, Some(DamageSource::Tower(id)));
+    assert_eq!(kill.loot, 11);
+}
+
+#[test]
+fn a_hit_after_the_lethal_one_does_not_take_the_kill() {
+    let mut app = test_app();
+    app.add_observer(on_projectile_hit_damage)
+        .add_systems(Update, check_enemy_death);
+    let a = DamageSource::Tower(TowerId {
+        kind: "Railgun",
+        serial: 1,
+        cell: IVec2::new(2, 2),
+    });
+    let b = DamageSource::Tower(TowerId {
+        kind: "ScrapGun",
+        serial: 1,
+        cell: IVec2::new(6, 2),
+    });
+    let enemy = EnemyBuilder::new()
+        .health(10.0, 50.0)
+        .named("Shambler")
+        .with_sprite()
+        .at(Vec3::ZERO)
+        .spawn(&mut app);
+
+    // A takes the enemy to 0 HP, and B hits it again before the death check.
+    trigger_hit(&mut app, hit_from(a, enemy, 15.0));
+    trigger_hit(&mut app, hit_from(b, enemy, 15.0));
+    app.update();
+
+    let hits = read_messages::<DamageDealt>(&app);
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[1].source, b);
+    assert_close(hits[1].dealt, 0.0, "B's hit on an enemy at 0 HP");
+
+    let kills = read_messages::<EnemyKilled>(&app);
+    assert_eq!(kills.len(), 1, "{kills:?}");
+    assert_eq!(kills[0].killer, Some(a));
+}
+
+#[test]
+fn radioactive_terrain_gets_the_kill_it_finishes() {
+    let mut app = test_app();
+    let config = test_grid_config();
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+        250,
+    )));
+    let mut terrain_map = TerrainMap::default();
+    terrain_map
+        .cells
+        .insert(IVec2::new(5, 5), Terrain::Radioactive);
+    let world_pos = grid_to_world_cfg(UVec3::new(5, 5, 0), &config);
+    app.insert_resource(config);
+    app.insert_resource(terrain_map);
+    app.add_observer(on_projectile_hit_damage).add_systems(
+        Update,
+        (apply_radioactive_damage, check_enemy_death).chain(),
+    );
+
+    let enemy = EnemyBuilder::new()
+        .health(10.0, 50.0)
+        .named("Runner")
+        .with_sprite()
+        .at(world_pos.extend(0.0))
+        .spawn(&mut app);
+    let tower = DamageSource::Tower(TEST_TOWER);
+    trigger_hit(&mut app, hit_from(tower, enemy, 9.0));
+
+    // The first update has no time delta: the tower's hit left 1 HP.
+    app.update();
+    assert!(read_messages::<EnemyKilled>(&app).is_empty());
+    assert_close(hp(&app, enemy), 1.0, "after the tower's hit");
+    // The second ticks 0.25 s of radiation, more than the 1 HP left.
+    app.update();
+    assert_close(hp(&app, enemy), 1.0 - RADIOACTIVE_DPS * 0.25, "radiation");
+
+    let kills = read_messages::<EnemyKilled>(&app);
+    assert_eq!(kills.len(), 1, "{kills:?}");
+    assert_eq!(kills[0].enemy, enemy);
+    assert_eq!(
+        kills[0].killer,
+        Some(DamageSource::Terrain(Terrain::Radioactive))
+    );
+}
+
+#[test]
+fn a_sold_towers_projectile_still_gets_the_kill() {
+    let mut app = kill_app();
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+        100,
+    )));
+    let id = TowerId {
+        kind: "Railgun",
+        serial: 3,
+        cell: IVec2::new(9, 4),
+    };
+    let tower = TowerBuilder::turret().id(id).spawn(&mut app);
+    let enemy = EnemyBuilder::new()
+        .health(10.0, 100.0)
+        .with_sprite()
+        .at(Vec3::new(40.0, 0.0, 0.0))
+        .spawn(&mut app);
+
+    fire(&mut app, tower, enemy, 10.0);
+    // Selling a tower despawns it.
+    app.world_mut().despawn(tower);
+
+    let mut kills = Vec::new();
+    for _ in 0..10 {
+        app.update();
+        kills = read_messages::<EnemyKilled>(&app);
+        if !kills.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(kills.len(), 1, "the projectile should kill the enemy");
+    assert_eq!(kills[0].killer, Some(DamageSource::Tower(id)));
+}
+
+// ---------------------------------------------------------------------------
+// ScrapCollected: who picked up a drop, and who made the kill
+// ---------------------------------------------------------------------------
+
+/// App where a hit kills an enemy, it drops scrap, and collectors pick the
+/// drop up, at 0.1 s per update.
+fn pickup_app() -> App {
+    let mut app = test_app();
+    insert_pile(&mut app, 0);
+    app.insert_resource(make_test_stats());
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+        100,
+    )));
+    app.add_observer(on_projectile_hit_damage)
+        .add_observer(on_enemy_died_spawn_drop)
+        .add_systems(Update, (check_enemy_death, scrap_magnet_collect).chain());
+    app
+}
+
+/// Kill an enemy worth 10 scrap at the origin with a hit from `killer`,
+/// and return the `ScrapCollected` records once its drop is picked up.
+fn collect_drop_of_kill(app: &mut App, killer: DamageSource) -> Vec<ScrapCollected> {
+    let enemy = EnemyBuilder::new()
+        .health(5.0, 50.0)
+        .with_sprite()
+        .at(Vec3::ZERO)
+        .spawn(app);
+    app.world_mut().entity_mut(enemy).insert(LootValue(10));
+    trigger_hit(app, hit_from(killer, enemy, 10.0));
+
+    for _ in 0..20 {
+        app.update();
+        let records = read_messages::<ScrapCollected>(app);
+        if !records.is_empty() {
+            return records;
+        }
+    }
+    panic!("the drop should be collected");
+}
+
+#[test]
+fn the_pile_collecting_a_drop_writes_scrap_collected() {
+    let mut app = pickup_app();
+    // The pile's collector, as `init_pile` spawns it: no tower, no id.
+    app.world_mut().spawn((
+        ScrapCollector {
+            range: PILE_COLLECTOR_RANGE,
+        },
+        Transform::default(),
+    ));
+    let killer = DamageSource::Tower(TowerId {
+        kind: "ScrapGun",
+        serial: 1,
+        cell: IVec2::new(3, 3),
+    });
+
+    let records = collect_drop_of_kill(&mut app, killer);
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0].collector, Collector::Pile);
+    assert_eq!(records[0].amount, 10);
+    assert_eq!(records[0].dropped_by, Some(killer));
+    assert_eq!(app.world().resource::<PileScrap>().amount, 10);
+    assert_eq!(app.world().resource::<RunStats>().scrap_collected, 10);
+}
+
+#[test]
+fn a_tower_collecting_a_drop_writes_its_id() {
+    let mut app = pickup_app();
+    let magnet = TowerId {
+        kind: "Magnet",
+        serial: 1,
+        cell: IVec2::new(20, 16),
+    };
+    let tower = TowerBuilder::new().id(magnet).spawn(&mut app);
+    app.world_mut().entity_mut(tower).insert(ScrapCollector {
+        range: SCRAP_MAGNET_RANGE,
+    });
+    // Another tower made the kill, and the drop still credits it.
+    let killer = DamageSource::Tower(TowerId {
+        kind: "Railgun",
+        serial: 2,
+        cell: IVec2::new(9, 4),
+    });
+
+    let records = collect_drop_of_kill(&mut app, killer);
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0].collector, Collector::Tower(magnet));
+    assert_eq!(records[0].amount, 10);
+    assert_eq!(records[0].dropped_by, Some(killer));
+    assert_eq!(app.world().resource::<PileScrap>().amount, 10);
+    assert_eq!(app.world().resource::<RunStats>().scrap_collected, 10);
+}
+
+// ---------------------------------------------------------------------------
+// ScrapStolen: one record per thief at the pile, 0 from an empty pile
+// ---------------------------------------------------------------------------
+
+#[test]
+fn reaching_the_pile_writes_scrap_stolen() {
+    let mut app = test_app();
+    insert_pile(&mut app, 20);
+    app.add_systems(Update, enemy_reached_pile);
+    // A thief with no path left has reached the pile.
+    let thief = |app: &mut App, name: &'static str| {
+        let enemy = EnemyBuilder::new()
+            .agent_pos(UVec3::new(20, 16, 0))
+            .named(name)
+            .spawn(app);
+        app.world_mut()
+            .entity_mut(enemy)
+            .insert((StealsScrap, LootValue(30)));
+        enemy
+    };
+
+    // It can carry 30, and the pile has 20: it takes all of it.
+    let brute = thief(&mut app, "Brute");
+    app.update();
+    let stolen = take_messages::<ScrapStolen>(&mut app);
+    assert_eq!(stolen.len(), 1, "{stolen:?}");
+    assert_eq!(stolen[0].enemy, brute);
+    assert_eq!(stolen[0].kind, Some("Brute"));
+    assert_eq!(stolen[0].amount, 20);
+    assert_eq!(app.world().resource::<PileScrap>().amount, 0);
+    assert_eq!(app.world().get::<StolenScrap>(brute).map(|s| s.0), Some(20));
+
+    // The next thief finds the pile empty. The first one, fleeing now,
+    // writes no second record.
+    let runner = thief(&mut app, "Runner");
+    app.update();
+    let stolen = take_messages::<ScrapStolen>(&mut app);
+    assert_eq!(stolen.len(), 1, "{stolen:?}");
+    assert_eq!(stolen[0].enemy, runner);
+    assert_eq!(stolen[0].kind, Some("Runner"));
+    assert_eq!(stolen[0].amount, 0);
+    assert!(app.world().get::<StolenScrap>(runner).is_none());
+}
+
+// ---------------------------------------------------------------------------
+// TowerDamaged: each Brute attack, until the tower is rubble
+// ---------------------------------------------------------------------------
+
+/// Finish the attack cooldown of `brute`, run one update, and return the
+/// `TowerDamaged` records written.
+fn brute_attack(app: &mut App, brute: Entity) -> Vec<TowerDamaged> {
+    app.world_mut()
+        .get_mut::<AttacksTowers>(brute)
+        .unwrap()
+        .cooldown
+        .tick(Duration::from_secs(60));
+    app.update();
+    take_messages::<TowerDamaged>(app)
+}
+
+#[test]
+fn brute_attacks_write_tower_damaged() {
+    let mut app = test_app();
+    app.add_systems(Update, attacks_towers_system);
+    let id = TowerId {
+        kind: "ScrapGun",
+        serial: 4,
+        cell: IVec2::new(7, 7),
+    };
+    let tower = TowerBuilder::new().id(id).spawn(&mut app);
+    app.world_mut().entity_mut(tower).insert((
+        BlocksNav,
+        TowerHealth {
+            current: 50.0,
+            max: 50.0,
+        },
+        TowerColor(Color::WHITE),
+        UpgradeTrack::<Primary>::default(),
+        Sprite::default(),
+    ));
+    let brute = EnemyBuilder::new()
+        .named("Brute")
+        .at(Vec3::new(20.0, 0.0, 0.0))
+        .spawn(&mut app);
+    app.world_mut().entity_mut(brute).insert(AttacksTowers {
+        cooldown: Timer::from_seconds(1.0, TimerMode::Once),
+        damage: 20.0,
+        range: 30.0,
+    });
+
+    // 50 HP: two full hits, then one that takes the 10 left.
+    for (dealt, destroyed) in [(20.0, false), (20.0, false), (10.0, true)] {
+        let records = brute_attack(&mut app, brute);
+        assert_eq!(records.len(), 1, "{records:?}");
+        let hit = records[0];
+        assert_eq!(hit.tower, id);
+        assert_eq!(hit.attacker, brute);
+        assert_eq!(hit.attacker_kind, Some("Brute"));
+        assert_close(hit.raw, 20.0, "raw");
+        assert_close(hit.dealt, dealt, "dealt");
+        assert_eq!(hit.destroyed, destroyed, "destroyed after {dealt} dealt");
+    }
+    assert_eq!(
+        app.world().get::<TowerState>(tower),
+        Some(&TowerState::Rubble)
+    );
+
+    // Rubble is no target: no attack, no record.
+    assert!(brute_attack(&mut app, brute).is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// TowerPlaced and TowerSold: the start and the end of a tower's record
+// ---------------------------------------------------------------------------
+
+/// `placement_app` that also sells towers on a right click, with a window
+/// and a 2D camera at the origin to read the cursor through.
+fn sell_app() -> App {
+    let mut app = placement_app();
+    app.init_resource::<InspectedTower>();
+    app.insert_resource(make_test_stats());
+    app.add_systems(Update, sell_tower.run_if(in_state(GameState::Playing)));
+
+    // No renderer computes the camera's values, so set them as it would.
+    let window = Window::default();
+    let mut projection = OrthographicProjection::default_2d();
+    projection.update(window.width(), window.height());
+    let camera = Camera {
+        computed: ComputedCameraValues {
+            clip_from_view: projection.get_clip_from_view(),
+            target_info: Some(RenderTargetInfo {
+                physical_size: window.physical_size(),
+                scale_factor: window.scale_factor(),
+            }),
+            ..default()
+        },
+        ..default()
+    };
+    app.world_mut().spawn((camera, GlobalTransform::IDENTITY));
+    app.world_mut().spawn(window);
+    app
+}
+
+/// Right-click the center of `cell`.
+fn right_click(app: &mut App, cell: IVec2) {
+    let pos = grid_to_world_cfg(
+        UVec3::new(cell.x as u32, cell.y as u32, 0),
+        &test_grid_config(),
+    );
+    let world = app.world_mut();
+    let cursor = {
+        let (camera, camera_tf) = world
+            .query::<(&Camera, &GlobalTransform)>()
+            .single(world)
+            .unwrap();
+        camera
+            .world_to_viewport(camera_tf, pos.extend(0.0))
+            .unwrap()
+    };
+    world
+        .query::<&mut Window>()
+        .single_mut(world)
+        .unwrap()
+        .set_cursor_position(Some(cursor));
+
+    app.world_mut()
+        .resource_mut::<ButtonInput<MouseButton>>()
+        .press(MouseButton::Right);
+    app.update();
+    let mut mouse = app.world_mut().resource_mut::<ButtonInput<MouseButton>>();
+    mouse.release(MouseButton::Right);
+    mouse.clear();
+}
+
+#[test]
+fn placing_and_selling_a_tower_write_tower_placed_and_tower_sold() {
+    let mut app = sell_app();
+    let cell = IVec2::new(2, 3);
+    let tower = place_tower(&mut app, 0, cell);
+    let id = tower_id(&app, tower).unwrap();
+
+    let placed = take_messages::<TowerPlaced>(&mut app);
+    assert_eq!(placed.len(), 1, "{placed:?}");
+    assert_eq!(placed[0].tower, id);
+    assert_eq!(placed[0].cost, 10);
+
+    right_click(&mut app, cell);
+    assert!(
+        app.world().get_entity(tower).is_err(),
+        "the right click should sell the tower"
+    );
+    let sold = take_messages::<TowerSold>(&mut app);
+    assert_eq!(sold.len(), 1, "{sold:?}");
+    assert_eq!(sold[0].tower, id);
+    assert_eq!(sold[0].refund, 6, "60% of the cost of 10");
+
+    assert_eq!(app.world().resource::<PileScrap>().amount, 10_000 - 10 + 6);
+    let stats = app.world().resource::<RunStats>();
+    assert_eq!(stats.towers_placed, 1);
+    assert_eq!(stats.scrap_spent, 10);
+    assert_eq!(stats.towers_sold, 1);
+}
+
+#[test]
+fn selling_rubble_writes_tower_sold() {
+    let mut app = sell_app();
+    let cell = IVec2::new(8, 9);
+    let tower = place_tower(&mut app, 1, cell);
+    let id = tower_id(&app, tower).unwrap();
+    *app.world_mut().get_mut::<TowerState>(tower).unwrap() = TowerState::Rubble;
+
+    right_click(&mut app, cell);
+    let sold = take_messages::<TowerSold>(&mut app);
+    assert_eq!(sold.len(), 1, "{sold:?}");
+    assert_eq!(sold[0].tower, id);
+    assert_eq!(sold[0].refund, 6);
 }

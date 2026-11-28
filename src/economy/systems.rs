@@ -3,7 +3,7 @@ use rand::{Rng, RngExt};
 
 use crate::audio::{GameSound, PlaySound};
 use crate::common::constants::*;
-use crate::enemy::components::{LootValue, SpawnAnimation, StolenScrap};
+use crate::enemy::components::{LastDamagedBy, LootValue, SpawnAnimation, StolenScrap};
 use crate::enemy::events::EnemyDied;
 use crate::particles::systems::spawn_scrap_sparkle;
 
@@ -41,14 +41,19 @@ pub fn compute_scrap_alpha(remaining_secs: f32) -> Option<f32> {
 /// Spawn a [`ScrapDrop`] entity with glow child and sparkle particles.
 ///
 /// Reads `LootValue` and (optionally) `StolenScrap` from the dying enemy
-/// to compute the total drop value. No-ops for enemies that lack
-/// `LootValue` or whose total is zero.
+/// to compute the total drop value, and `LastDamagedBy` for the drop's
+/// credit. No-ops for enemies that lack `LootValue` or whose total is zero.
 pub fn on_enemy_died_spawn_drop(
     trigger: On<EnemyDied>,
-    enemies: Query<(&Transform, &LootValue, Option<&StolenScrap>)>,
+    enemies: Query<(
+        &Transform,
+        &LootValue,
+        Option<&StolenScrap>,
+        Option<&LastDamagedBy>,
+    )>,
     mut commands: Commands,
 ) {
-    let Ok((tf, loot, stolen)) = enemies.get(trigger.entity) else {
+    let Ok((tf, loot, stolen, last_damaged_by)) = enemies.get(trigger.entity) else {
         return;
     };
 
@@ -66,6 +71,7 @@ pub fn on_enemy_died_spawn_drop(
             ScrapDrop {
                 value: total_value,
                 lifetime: Timer::from_seconds(SCRAP_DROP_LIFETIME, TimerMode::Once),
+                dropped_by: last_damaged_by.and_then(|l| l.0),
             },
             Sprite::from_color(SCRAP_COLOR, Vec2::splat(8.0)),
             Transform::from_translation(pos.extend(1.5)).with_scale(Vec3::ZERO),

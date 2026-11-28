@@ -49,6 +49,15 @@ pub fn read_messages<M: Message + Clone>(app: &App) -> Vec<M> {
     messages.get_cursor().read(messages).cloned().collect()
 }
 
+/// Removes every message of type `M` from the app's buffers and returns
+/// them, oldest first, so the next call returns only newer ones.
+pub fn take_messages<M: Message>(app: &mut App) -> Vec<M> {
+    app.world_mut()
+        .resource_mut::<Messages<M>>()
+        .drain()
+        .collect()
+}
+
 /// Minimal headless App with asset support (for testing materials, meshes, etc.).
 ///
 /// File watching is off. Under the default `native` feature, every test app

@@ -296,6 +296,19 @@ Gameplay facts follow "Events vs Messages" above:
 - All enemy damage goes through `enemy::damage::damage_enemy`, which lowers
   `Health` and writes `DamageDealt`. A system that damages enemies joins
   `EnemyDamageSystems`. `check_enemy_death` runs after that set.
+- The records, and what writes each one:
+  - `DamageDealt`: `damage_enemy`, for each hit. A hit that removes health
+    also sets the enemy's `LastDamagedBy`.
+  - `EnemyKilled`: `check_enemy_death`. The killer is the `LastDamagedBy`:
+    the hit that took the last health, not a later hit at 0 HP.
+  - `ScrapCollected`: `scrap_magnet_collect`, with `Collector::Pile` or
+    `Collector::Tower(id)`, and the drop's `dropped_by` (the kill's credit).
+  - `ScrapStolen`: `enemy_reached_pile`, once per thief, 0 from an empty pile.
+  - `TowerDamaged`: `attacks_towers_system`, for each attack on a tower.
+  - `TowerPlaced` and `TowerSold`: `confirm_tower_placement` and
+    `TowerSales::sell`, the start and the end of a tower's record. A sale
+    by right click (`sell_tower`) and one by the pile growing over the
+    tower (`sell_towers_under_pile`) both write `TowerSold`.
 
 ## Spending Scrap
 

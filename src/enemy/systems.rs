@@ -15,13 +15,15 @@ use bevy::sprite_render::MeshMaterial2d;
 use crate::audio::{GameSound, PlaySound};
 use crate::common::constants::{GridConfig, SCRAP_COLOR, TILE_SIZE};
 use crate::common::math::rotate_toward;
+use crate::economy::systems::compute_scrap_value;
 use crate::grid::systems::{grid_to_world_cfg, world_to_grid};
 use crate::particles::systems::spawn_death_particles;
 use crate::pile::resources::{EdgeCells, PileScrap, PileState};
 use crate::pile::systems::{nearest_edge_cell, nearest_pile_cell};
+use crate::records::{EnemyKilled, ScrapStolen, TowerDamaged};
 use crate::shader::CircleMaterial;
 use crate::tower::components::{
-    BlocksNav, Tower, TowerColor, TowerHealth, TowerState, UpgradeFlash,
+    BlocksNav, Tower, TowerColor, TowerHealth, TowerId, TowerState, UpgradeFlash,
 };
 use crate::tower::upgrade::{Primary, UpgradeTrack, degradation_color};
 
@@ -162,7 +164,8 @@ pub fn enemy_movement(
 // ---------------------------------------------------------------------------
 
 /// Approaching enemies that reach a pile cell steal scrap and start fleeing.
-/// If the pile is empty, enemies flee to the edge with nothing.
+/// If the pile is empty, enemies flee to the edge with nothing. Each one
+/// writes a `ScrapStolen` record, with 0 from an empty pile.
 ///
 /// Filtered by `With<StealsScrap>` — only enemies that opt into this
 /// goal run the steal/flee loop.
@@ -174,6 +177,7 @@ pub fn enemy_reached_pile(
             &AgentPos,
             &LootValue,
             &mut EnemyState,
+            Option<&EnemyName>,
             Option<&NextPos>,
             Option<&Pathfind>,
             Option<&Path>,
@@ -182,8 +186,9 @@ pub fn enemy_reached_pile(
     >,
     mut pile_scrap: ResMut<PileScrap>,
     edge_cells: Res<EdgeCells>,
+    mut records: MessageWriter<ScrapStolen>,
 ) {
-    for (entity, agent_pos, loot, mut state, next_pos, pathfind_req, path) in &mut enemies {
+    for (entity, agent_pos, loot, mut state, name, next_pos, pathfind_req, path) in &mut enemies {
         if *state != EnemyState::Approaching {
             continue;
         }
@@ -196,6 +201,11 @@ pub fn enemy_reached_pile(
 
         let steal_amount = compute_steal_amount(loot.0, pile_scrap.amount);
         pile_scrap.amount = pile_scrap.amount.saturating_sub(steal_amount);
+        records.write(ScrapStolen {
+            enemy: entity,
+            kind: name.map(|n| n.0),
+            amount: steal_amount,
+        });
 
         let flee_target = nearest_edge_cell(agent_pos.0, &edge_cells.0);
         *state = EnemyState::Fleeing;
@@ -243,10 +253,31 @@ pub fn enemy_escaped(
 
 /// Mark enemies with zero health as dying. Triggers `EnemyDied` (an
 /// `EntityEvent`) — observers query the dying entity for whatever they
-/// need (loot, position, sprite color, capability components).
-pub fn check_enemy_death(mut commands: Commands, enemies: Query<(Entity, &Health), With<Enemy>>) {
-    for (entity, health) in &enemies {
+/// need (loot, position, sprite color, capability components) — and
+/// writes an `EnemyKilled` record that names the killing blow's source.
+pub fn check_enemy_death(
+    mut commands: Commands,
+    enemies: Query<
+        (
+            Entity,
+            &Health,
+            &LastDamagedBy,
+            Option<&EnemyName>,
+            Option<&LootValue>,
+            Option<&StolenScrap>,
+        ),
+        With<Enemy>,
+    >,
+    mut records: MessageWriter<EnemyKilled>,
+) {
+    for (entity, health, last_damaged_by, name, loot, stolen) in &enemies {
         if health.current <= 0.0 {
+            records.write(EnemyKilled {
+                enemy: entity,
+                kind: name.map(|n| n.0),
+                killer: last_damaged_by.0,
+                loot: compute_scrap_value(loot.map_or(0, |l| l.0), stolen.map_or(0, |s| s.0)),
+            });
             commands.trigger(EnemyDied { entity });
             commands.entity(entity).remove::<Enemy>();
             commands.entity(entity).insert(DeathAnimation {
@@ -529,9 +560,13 @@ pub fn regeneration_system(
 
 /// Generalized tower-attack system. Any enemy carrying `AttacksTowers`
 /// damages the nearest operational tower within its range, on its own
-/// cooldown. Replaces the per-Brute `brute_attack_towers` system.
+/// cooldown, and writes a `TowerDamaged` record. Replaces the per-Brute
+/// `brute_attack_towers` system.
 pub fn attacks_towers_system(
-    mut attackers: Query<(&Transform, &mut AttacksTowers), (With<Enemy>, Without<Tower>)>,
+    mut attackers: Query<
+        (Entity, &Transform, &mut AttacksTowers, Option<&EnemyName>),
+        (With<Enemy>, Without<Tower>),
+    >,
     mut towers: Query<
         (
             Entity,
@@ -541,13 +576,15 @@ pub fn attacks_towers_system(
             &UpgradeTrack<Primary>,
             &mut Sprite,
             &mut TowerState,
+            &TowerId,
         ),
         (With<Tower>, With<BlocksNav>, Without<Enemy>),
     >,
     mut commands: Commands,
     time: Res<Time>,
+    mut records: MessageWriter<TowerDamaged>,
 ) {
-    for (attacker_tf, mut attack) in &mut attackers {
+    for (attacker, attacker_tf, mut attack, attacker_name) in &mut attackers {
         attack.cooldown.tick(time.delta());
         if !attack.cooldown.is_finished() {
             continue;
@@ -556,7 +593,7 @@ pub fn attacks_towers_system(
         let attacker_pos = attacker_tf.translation.truncate();
 
         let mut best: Option<(Entity, f32)> = None;
-        for (entity, tower_tf, _, _, _, _, tower_state) in &towers {
+        for (entity, tower_tf, _, _, _, _, tower_state, _) in &towers {
             if !tower_state.is_operational() {
                 continue;
             }
@@ -572,10 +609,20 @@ pub fn attacks_towers_system(
 
         attack.cooldown.reset();
 
-        if let Ok((entity, _, mut health, tower_color, tier, mut sprite, mut tower_state)) =
+        if let Ok((entity, _, mut health, tower_color, tier, mut sprite, mut tower_state, id)) =
             towers.get_mut(target_entity)
         {
+            let dealt = attack.damage.min(health.current).max(0.0);
             health.current = (health.current - attack.damage).max(0.0);
+            let destroyed = health.current <= 0.0;
+            records.write(TowerDamaged {
+                tower: *id,
+                attacker,
+                attacker_kind: attacker_name.map(|n| n.0),
+                raw: attack.damage,
+                dealt,
+                destroyed,
+            });
 
             commands.trigger(PlaySound(GameSound::EnemyBruteAttack));
 
@@ -585,7 +632,7 @@ pub fn attacks_towers_system(
                 target_color: degradation_color(tower_color.0, tier.tier, &health),
             });
 
-            if health.current <= 0.0 {
+            if destroyed {
                 *tower_state = TowerState::Rubble;
             }
         }

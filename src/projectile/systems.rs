@@ -3,7 +3,7 @@ use bevy::prelude::*;
 use bevy::sprite_render::MeshMaterial2d;
 
 use crate::camera::components::ScreenShake;
-use crate::enemy::components::{AoEBurst, Armor, Enemy, EnemyName, Health};
+use crate::enemy::components::{AoEBurst, Armor, Enemy, EnemyName, Health, LastDamagedBy};
 use crate::enemy::damage::damage_enemy;
 use crate::enemy::systems::start_damage_flash;
 use crate::particles::systems::spawn_impact_particles;
@@ -130,16 +130,25 @@ pub fn projectile_hit_detection(
 pub fn on_projectile_hit_damage(
     hit: On<ProjectileHit>,
     mut commands: Commands,
-    mut enemies: Query<(&mut Health, Option<&Armor>, Option<&EnemyName>), With<Enemy>>,
+    mut enemies: Query<
+        (
+            &mut Health,
+            &mut LastDamagedBy,
+            Option<&Armor>,
+            Option<&EnemyName>,
+        ),
+        With<Enemy>,
+    >,
     mut records: MessageWriter<DamageDealt>,
 ) {
-    let Ok((mut health, armor, name)) = enemies.get_mut(hit.entity) else {
+    let Ok((mut health, mut last_damaged_by, armor, name)) = enemies.get_mut(hit.entity) else {
         return;
     };
     damage_enemy(
         hit.entity,
         name.map(|n| n.0),
         &mut health,
+        &mut last_damaged_by,
         armor.map(|a| a.reduction),
         hit.damage,
         hit.source,
@@ -157,6 +166,7 @@ pub fn on_projectile_hit_splash(
         (
             Entity,
             &mut Health,
+            &mut LastDamagedBy,
             &Transform,
             Option<&Armor>,
             Option<&EnemyName>,
@@ -168,7 +178,7 @@ pub fn on_projectile_hit_splash(
     let Some(aoe) = hit.aoe else {
         return;
     };
-    for (entity, mut health, tf, armor, name) in &mut enemies {
+    for (entity, mut health, mut last_damaged_by, tf, armor, name) in &mut enemies {
         if entity == hit.entity {
             continue;
         }
@@ -180,6 +190,7 @@ pub fn on_projectile_hit_splash(
             entity,
             name.map(|n| n.0),
             &mut health,
+            &mut last_damaged_by,
             armor.map(|a| a.reduction),
             aoe.damage * aoe_falloff(dist, aoe.radius),
             hit.source,
