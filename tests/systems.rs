@@ -2741,18 +2741,21 @@ fn explosive_splash_writes_damage_dealt_per_enemy() {
     assert_close(splash.overkill, 0.0, "splash overkill");
 }
 
-#[test]
-fn chain_lightning_writes_damage_dealt_per_hop() {
+const CHAIN_LIGHTNING_ID: TowerId = TowerId {
+    kind: "Chain Lightning",
+    serial: 1,
+    cell: IVec2::new(1, 1),
+};
+
+/// App that runs `chain_lightning_fire`, with the Chain Lightning tower
+/// `CHAIN_LIGHTNING_ID` at the origin: 20 damage, 70% falloff, aimed at
+/// the closest enemy.
+fn chain_lightning_app() -> App {
     let mut app = test_app();
     insert_pile(&mut app, 0);
     app.add_systems(Update, chain_lightning_fire);
 
-    let id = TowerId {
-        kind: "Chain Lightning",
-        serial: 1,
-        cell: IVec2::new(1, 1),
-    };
-    let tower = TowerBuilder::new().id(id).spawn(&mut app);
+    let tower = TowerBuilder::new().id(CHAIN_LIGHTNING_ID).spawn(&mut app);
     app.world_mut().entity_mut(tower).insert((
         ChainLightning {
             damage: Damage(20.0),
@@ -2763,13 +2766,19 @@ fn chain_lightning_writes_damage_dealt_per_hop() {
         ChainCooldown::new(2.0),
         TargetingMode::Closest,
     ));
+    app
+}
+
+#[test]
+fn chain_lightning_writes_damage_dealt_per_hop() {
+    let mut app = chain_lightning_app();
     let first = EnemyBuilder::new()
         .health(100.0, 100.0)
         .named("Shambler")
         .with_sprite()
         .at(Vec3::new(30.0, 0.0, 0.0))
         .spawn(&mut app);
-    // Chain Lightning ignores armor (#104 decides whether it should).
+    // Chain Lightning pierces armor (#104): the armor takes nothing off.
     let second = EnemyBuilder::new()
         .health(10.0, 100.0)
         .armor(5.0)
@@ -2782,7 +2791,11 @@ fn chain_lightning_writes_damage_dealt_per_hop() {
 
     let records = read_messages::<DamageDealt>(&app);
     assert_eq!(records.len(), 2, "one record per hop");
-    assert!(records.iter().all(|r| r.source == DamageSource::Tower(id)));
+    assert!(
+        records
+            .iter()
+            .all(|r| r.source == DamageSource::Tower(CHAIN_LIGHTNING_ID))
+    );
 
     let hop1 = record_for(&records, first);
     assert_eq!(hop1.target_kind, Some("Shambler"));
@@ -2794,6 +2807,31 @@ fn chain_lightning_writes_damage_dealt_per_hop() {
     assert_close(hop2.raw, 14.0, "second hop raw: 20 * 0.7 falloff");
     assert_close(hop2.dealt, 10.0, "second hop dealt: the health left");
     assert_close(hop2.overkill, 4.0, "second hop overkill");
+}
+
+/// Chain Lightning pierces armor (#104): it's the tower that counters the
+/// armored Boss. Every hop removes its full damage.
+#[test]
+fn chain_lightning_hops_pierce_armor() {
+    let mut app = chain_lightning_app();
+    // The Boss's armor takes 5 off each projectile or blast hit.
+    let first = EnemyBuilder::new()
+        .health(100.0, 100.0)
+        .armor(5.0)
+        .with_sprite()
+        .at(Vec3::new(30.0, 0.0, 0.0))
+        .spawn(&mut app);
+    let second = EnemyBuilder::new()
+        .health(100.0, 100.0)
+        .armor(5.0)
+        .with_sprite()
+        .at(Vec3::new(70.0, 0.0, 0.0))
+        .spawn(&mut app);
+
+    app.update();
+
+    assert_close(hp(&app, first), 80.0, "first hop: all 20 damage");
+    assert_close(hp(&app, second), 86.0, "second hop: all 14 damage");
 }
 
 #[test]
