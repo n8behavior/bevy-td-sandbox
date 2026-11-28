@@ -16,7 +16,7 @@ The bump is `patch` (0.6.0 → 0.6.1), `minor` (0.6.0 → 0.7.0) or `major`
 version. You can't pass a version string.
 
 With riff, file the release issue first and pass its number:
-`just release minor 130` (see [The release issue](#the-release-issue)).
+`just release minor 999999` (see [The release issue](#the-release-issue)).
 
 ## Why two steps
 
