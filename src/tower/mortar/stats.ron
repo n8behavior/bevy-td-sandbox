@@ -1,0 +1,18 @@
+// Mortar: heavy shells with a blast, then a reload before the next shot.
+//
+// Each tower reads these values when it is spawned: a change applies to
+// towers placed after it, not to those on the field.
+(
+    cost: 200, // scrap; tower HP is cost × 3
+    damage: 35.0, // hit points to the enemy it hits
+    range: 130.0, // world units (a tile is 20)
+    cooldown: 0.5, // seconds between shots; the reload is longer, so it sets the pace
+    aim_tolerance: 0.18, // radians off target at which it fires
+    aoe: (
+        radius: 90.0, // world units around the hit
+        damage: 35.0, // hit points to each other enemy in it, falling to 0 at the edge
+    ),
+    reload: 3.0, // seconds after each shot before it can aim again
+    collect_range: 30.0, // world units: reach of its scrap pickup
+    projectile_speed: 220.0, // world units per second
+)

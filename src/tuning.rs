@@ -164,7 +164,7 @@ impl<T: TuningData> Plugin for TuningPlugin<T> {
         app.init_asset::<T>()
             .register_asset_loader(RonLoader::<T>::default())
             .insert_resource(Tuned(values))
-            .add_systems(Update, apply_reload::<T>);
+            .add_systems(Update, apply_reload::<T>.in_set(TuningReloadSystems));
         let server = app.world().resource::<AssetServer>();
         let handle: Handle<T> = server.load(self.path.clone());
         app.insert_resource(TuningFile {
@@ -173,6 +173,12 @@ impl<T: TuningData> Plugin for TuningPlugin<T> {
         });
     }
 }
+
+/// The `Update` systems that replace [`Tuned<T>`] after a reload. A system
+/// that applies a reload runs after this set, so the reload shows in the
+/// same frame.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TuningReloadSystems;
 
 /// Replaces [`Tuned<T>`] with the values of a reloaded tuning file.
 fn apply_reload<T: TuningData>(

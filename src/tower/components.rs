@@ -3,6 +3,7 @@ use std::fmt;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 
+use crate::common::constants::TOWER_HP_COST_MULT;
 use crate::common::shapes::Shape;
 use crate::projectile::components::AoEPayload;
 
@@ -170,6 +171,12 @@ pub struct TowerHealth {
 }
 
 impl TowerHealth {
+    /// Full health for a tower that costs `cost`: `cost × TOWER_HP_COST_MULT`.
+    pub fn for_cost(cost: u32) -> Self {
+        let max = cost as f32 * TOWER_HP_COST_MULT;
+        Self { current: max, max }
+    }
+
     /// Effectiveness multiplier based on HP thresholds.
     /// Above 50% → 1.0, above 25% up to 50% → 0.75, above 0 up to 25% → 0.5,
     /// 0 → 0.0
@@ -355,6 +362,8 @@ pub struct CustomFire;
 /// register one of these during startup.
 pub struct TowerBlueprint {
     pub name: &'static str,
+    /// From the tower type's `stats.ron`: set at Startup and again on each
+    /// reload (`tower::tuning`).
     pub cost: u32,
     pub color: Color,
     pub ui_color: Color,

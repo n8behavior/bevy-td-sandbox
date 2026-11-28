@@ -1,0 +1,14 @@
+// TarPit: a slowing aura that enemies walk through. It has no HP, and it
+// does not block their path.
+//
+// Each tower reads these values when it is spawned: a change applies to
+// towers placed after it, not to those on the field.
+(
+    cost: 75, // scrap
+    range: 70.0, // world units (a tile is 20): reach of the slow aura
+    slow: (
+        factor: 0.4, // enemy speed multiplier at the tower, rising to 1 at the edge
+        duration: 0.5, // seconds the slow lasts after an enemy leaves the aura
+    ),
+    collect_range: 30.0, // world units: reach of its scrap pickup
+)

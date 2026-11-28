@@ -1,0 +1,15 @@
+// Magnet: pulls and slows the enemies in its range, and collects scrap
+// there. One range sets its pull, slow aura and scrap pickup.
+//
+// Each tower reads these values when it is spawned: a change applies to
+// towers placed after it, not to those on the field. The pile's collector
+// range (PILE_COLLECTOR_RANGE) is 1.5 × this range; a test checks it.
+(
+    cost: 100, // scrap; tower HP is cost × 3
+    range: 90.0, // world units (a tile is 20)
+    slow: (
+        factor: 0.5, // enemy speed multiplier at the tower, rising to 1 at the edge
+        duration: 0.5, // seconds the slow lasts after an enemy leaves the aura
+    ),
+    pull_speed: 15.0, // world units per second toward the tower, falling to 0 at the edge
+)

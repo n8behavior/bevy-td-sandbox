@@ -1,72 +1,149 @@
 pub mod systems;
 
 use bevy::prelude::*;
+use serde::Deserialize;
 
-use crate::common::constants::{MAGNET_AURA_COLOR, SCRAP_MAGNET_RANGE, TOWER_HP_COST_MULT};
+use crate::common::constants::MAGNET_AURA_COLOR;
 use crate::common::shapes::Shape;
 use crate::states::{GameState, PlayPhase};
 use crate::tower::components::*;
+use crate::tower::tuning::{SlowStats, TowerStats, TowerStatsPlugin, require_cost};
 use crate::tower::upgrade::{Primary, UpgradeTrack};
+use crate::tuning::{Tuned, TuningData, embedded_tuning, require_positive};
 
-/// Marker for the dedicated Magnet tower type.
-/// Only this tower pulls enemies (via magnetic_pull_enemies).
+/// The dedicated Magnet tower type. Only this tower pulls enemies (via
+/// magnetic_pull_enemies).
 #[derive(Component)]
-pub struct ScrapMagnet;
+pub struct ScrapMagnet {
+    /// World units per second at the tower, falling to 0 at the edge of
+    /// its range.
+    pub pull_speed: f32,
+}
+
+/// The Magnet's tuning numbers, from `stats.ron` next to this file.
+#[derive(Asset, TypePath, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ScrapMagnetStats {
+    pub cost: u32,
+    /// Reach of its pull, its slow aura and its scrap pickup.
+    pub range: f32,
+    pub slow: SlowStats,
+    pub pull_speed: f32,
+}
+
+impl TuningData for ScrapMagnetStats {
+    fn validate(&self) -> Result<(), String> {
+        require_cost(self.cost)?;
+        require_positive("range", self.range)?;
+        self.slow.validate()?;
+        require_positive("pull_speed", self.pull_speed)
+    }
+}
+
+impl TowerStats for ScrapMagnetStats {
+    const NAME: &'static str = "Magnet";
+
+    fn cost(&self) -> u32 {
+        self.cost
+    }
+}
 
 pub struct ScrapMagnetPlugin;
 
 impl Plugin for ScrapMagnetPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, register).add_systems(
-            FixedUpdate,
-            systems::magnetic_pull_enemies
-                .run_if(in_state(GameState::Playing))
-                .run_if(in_state(PlayPhase::Defending)),
-        );
+        embedded_tuning!(app, ScrapMagnetStats, "stats.ron");
+        app.add_plugins(TowerStatsPlugin::<ScrapMagnetStats>::default())
+            .add_systems(Startup, register)
+            .add_systems(
+                FixedUpdate,
+                systems::magnetic_pull_enemies
+                    .run_if(in_state(GameState::Playing))
+                    .run_if(in_state(PlayPhase::Defending)),
+            );
     }
 }
 
-fn register(mut registry: ResMut<TowerRegistry>) {
+fn register(mut registry: ResMut<TowerRegistry>, stats: Res<Tuned<ScrapMagnetStats>>) {
     registry.blueprints.push(TowerBlueprint {
-        name: "Magnet",
-        cost: 100,
+        name: ScrapMagnetStats::NAME,
+        cost: stats.0.cost,
         color: Color::srgb(0.2, 0.5, 0.8),
         ui_color: Color::srgb(0.4, 0.7, 1.0),
         shape: Shape::Horseshoe,
         key: KeyCode::Digit5,
         special_label: "PULL",
         spawn_fn: |cmds| {
-            let range = SCRAP_MAGNET_RANGE;
-            let slow_factor = 0.5;
             let color = Color::srgb(0.2, 0.5, 0.8);
             cmds.insert((
-                RangeRingConfig {
-                    range,
-                    color: Color::srgba(0.2, 0.4, 0.8, 0.2),
-                },
-                SlowAuraRingConfig {
-                    range,
-                    color: MAGNET_AURA_COLOR,
-                },
-                ScrapMagnet,
-                ScrapCollector { range },
                 BlocksNav,
                 TowerColor(color),
-                SlowOnHit {
-                    range: Range(range),
-                    factor: slow_factor,
-                    duration: 0.5,
-                },
                 UpgradeTrack::<Primary>::default(),
-                TowerName("Magnet"),
+                TowerName(ScrapMagnetStats::NAME),
                 PanelStats::default(),
-                BaseCost(100),
             ));
-            let max_hp = 100.0 * TOWER_HP_COST_MULT;
-            cmds.insert(TowerHealth {
-                current: max_hp,
-                max: max_hp,
+            // The stats are read when this command runs, so a reload of
+            // `stats.ron` shows on the next spawn.
+            cmds.queue(|mut entity: EntityWorldMut| {
+                let stats = entity.resource::<Tuned<ScrapMagnetStats>>().0.clone();
+                entity.insert((
+                    ScrapMagnet {
+                        pull_speed: stats.pull_speed,
+                    },
+                    RangeRingConfig {
+                        range: stats.range,
+                        color: Color::srgba(0.2, 0.4, 0.8, 0.2),
+                    },
+                    SlowAuraRingConfig {
+                        range: stats.range,
+                        color: MAGNET_AURA_COLOR,
+                    },
+                    ScrapCollector { range: stats.range },
+                    SlowOnHit {
+                        range: Range(stats.range),
+                        factor: stats.slow.factor,
+                        duration: stats.slow.duration,
+                    },
+                    BaseCost(stats.cost),
+                    TowerHealth::for_cost(stats.cost),
+                ));
             });
         },
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_helpers::{assert_cost, blueprint_cost, component, spawn_tower, tower_app};
+    use crate::tuning::parse;
+
+    fn file_stats() -> ScrapMagnetStats {
+        parse(include_bytes!("stats.ron")).unwrap()
+    }
+
+    #[test]
+    fn stats_file_parses_and_validates() {
+        file_stats();
+    }
+
+    #[test]
+    fn spawned_magnet_matches_its_file() {
+        let mut app = tower_app();
+        let tower = spawn_tower(&mut app, "Magnet");
+        let stats = file_stats();
+
+        let magnet = component::<ScrapMagnet>(&app, tower);
+        assert_eq!(magnet.pull_speed, stats.pull_speed, "ScrapMagnet");
+        let slow = component::<SlowOnHit>(&app, tower);
+        assert_eq!(
+            (slow.range.0, slow.factor, slow.duration),
+            (stats.range, stats.slow.factor, stats.slow.duration),
+            "SlowOnHit"
+        );
+        let collector = component::<ScrapCollector>(&app, tower);
+        assert_eq!(collector.range, stats.range, "ScrapCollector");
+        assert_cost(&app, tower, stats.cost);
+        assert_eq!(blueprint_cost(&app, "Magnet"), stats.cost);
+    }
 }

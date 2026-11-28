@@ -70,7 +70,7 @@ pub fn would_block_all_paths(
     blocked
 }
 
-/// Select a tower type by pressing its registered key. Spawns a placing entity.
+/// Select a tower type by pressing its registered key. Spawns its preview.
 pub fn handle_tower_selection(
     mut commands: Commands,
     keyboard: Res<ButtonInput<KeyCode>>,
@@ -111,9 +111,15 @@ pub fn handle_tower_selection(
         commands.entity(entity).despawn();
     }
 
-    // Spawn new placing tower entity (hidden until cursor positions it).
-    let blueprint = &registry.blueprints[idx];
-    let mut entity_cmds = commands.spawn((
+    selected.index = Some(idx);
+    selected.entity = Some(spawn_preview(&mut commands, &registry.blueprints[idx]));
+}
+
+/// Spawns the placement preview of `blueprint`: a see-through tower, hidden
+/// until `update_placing_tower` moves it to the cursor. A click places the
+/// preview itself, so the tower keeps the values that `spawn_fn` gave it.
+pub fn spawn_preview(commands: &mut Commands, blueprint: &TowerBlueprint) -> Entity {
+    let mut preview = commands.spawn((
         Tower,
         TowerState::Placing,
         PlacementValid(false),
@@ -125,10 +131,8 @@ pub fn handle_tower_selection(
         blueprint.shape,
         Transform::from_translation(Vec3::new(0.0, 0.0, 2.0)),
     ));
-    (blueprint.spawn_fn)(&mut entity_cmds);
-
-    selected.index = Some(idx);
-    selected.entity = Some(entity_cmds.id());
+    (blueprint.spawn_fn)(&mut preview);
+    preview.id()
 }
 
 /// Move the placing tower to the cursor and compute placement validity.
@@ -364,21 +368,8 @@ pub fn confirm_tower_placement(
     debug!("tower placed at ({}, {})", grid_pos.x, grid_pos.y);
     commands.trigger(GridChanged);
 
-    // Spawn a new placing tower for continued placement (hidden until cursor positions it).
-    let mut new_cmds = commands.spawn((
-        Tower,
-        TowerState::Placing,
-        PlacementValid(false),
-        Visibility::Hidden,
-        Sprite::from_color(
-            blueprint.color.with_alpha(0.5),
-            Vec2::splat(TILE_SIZE - 2.0),
-        ),
-        blueprint.shape,
-        Transform::from_translation(Vec3::new(0.0, 0.0, 2.0)),
-    ));
-    (blueprint.spawn_fn)(&mut new_cmds);
-    selected.entity = Some(new_cmds.id());
+    // A new preview for continued placement.
+    selected.entity = Some(spawn_preview(&mut commands, blueprint));
 }
 
 /// Restart `TowerId` serials from 1 when a run starts.

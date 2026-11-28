@@ -5,6 +5,8 @@ pub mod tower_menu;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::common::constants::*;
 use crate::states::GameState;
+use crate::tower::components::TowerRegistry;
+use crate::tower::tuning::TowerStatsSystems;
 use bevy::prelude::*;
 #[cfg(not(target_arch = "wasm32"))]
 use bevy::window::{MonitorSelection, WindowMode};
@@ -46,6 +48,13 @@ impl Plugin for UIPlugin {
                     tower_menu::update_wave_preview,
                 )
                     .run_if(in_state(GameState::Playing)),
+            )
+            .add_systems(
+                Update,
+                tower_menu::refresh_tower_palette
+                    .after(TowerStatsSystems)
+                    .run_if(in_state(GameState::Playing))
+                    .run_if(resource_changed::<TowerRegistry>),
             )
             // Game over
             .add_systems(OnEnter(GameState::GameOver), game_over::setup_game_over)

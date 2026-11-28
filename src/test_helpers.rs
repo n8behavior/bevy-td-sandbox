@@ -11,7 +11,7 @@ use bevy_northstar::prelude::*;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
-use crate::common::constants::{CHUNK_SIZE, GridConfig};
+use crate::common::constants::{CHUNK_SIZE, GridConfig, TOWER_HP_COST_MULT};
 use crate::common::shapes::{Shape, ShapeImages, ShapesPlugin};
 use crate::enemy::boss::BossPlugin;
 use crate::enemy::brute::BrutePlugin;
@@ -27,18 +27,12 @@ use crate::pile::systems::{compute_pile_cells, pile_radius};
 use crate::records::RecordsPlugin;
 use crate::states::{GameMode, GameState, PlayPhase};
 use crate::stats::resources::RunStats;
-use crate::tower::chain_lightning::ChainLightningPlugin;
+use crate::tower::TowerPlugin;
 use crate::tower::components::{
-    Damage, ProjectileVisuals, Range, SlowOnHit, TargetingMode, Tower, TowerId, TowerRegistry,
-    TowerState, Turret,
+    BaseCost, Damage, ProjectileVisuals, Range, SlowOnHit, TargetingMode, Tower, TowerBlueprint,
+    TowerHealth, TowerId, TowerRegistry, TowerState, Turret,
 };
-use crate::tower::explosive::ExplosivePlugin;
-use crate::tower::mortar::MortarPlugin;
-use crate::tower::railgun::RailgunPlugin;
-use crate::tower::scrap_gun::ScrapGunPlugin;
-use crate::tower::scrap_magnet::ScrapMagnetPlugin;
-use crate::tower::tar_pit::TarPitPlugin;
-use crate::tower::upgrade::PanelSections;
+use crate::tower::placement::{SelectedTower, handle_tower_selection, spawn_preview};
 use crate::tuning::{TuningData, TuningFile};
 use crate::wave::resources::WaveManager;
 
@@ -149,47 +143,6 @@ pub fn sprite_image(app: &App, entity: Entity) -> Handle<Image> {
         .clone()
 }
 
-/// Headless app with the seven tower types registered, for tests of the
-/// tower registry. Built on [`test_app_with_assets`].
-pub fn tower_registry_app() -> App {
-    let mut app = test_app_with_assets();
-    app.init_asset::<Pitch>() // Fire sounds.
-        .init_resource::<TowerRegistry>()
-        .init_resource::<PanelSections>()
-        .add_plugins((
-            ScrapGunPlugin,
-            TarPitPlugin,
-            ExplosivePlugin,
-            RailgunPlugin,
-            ScrapMagnetPlugin,
-            ChainLightningPlugin,
-            MortarPlugin,
-        ));
-    app.update(); // Startup: each type registers its blueprint.
-    app
-}
-
-/// Spawns an entity with the components of the tower blueprint `name`, as
-/// placement does, without the placement scaffolding. Needs
-/// [`tower_registry_app`].
-pub fn spawn_tower_blueprint(app: &mut App, name: &'static str) -> Entity {
-    app.world_mut()
-        .run_system_once_with(
-            |In(name): In<&'static str>, mut commands: Commands, registry: Res<TowerRegistry>| {
-                let blueprint = registry
-                    .blueprints
-                    .iter()
-                    .find(|b| b.name == name)
-                    .expect("blueprint is registered");
-                let mut tower = commands.spawn_empty();
-                (blueprint.spawn_fn)(&mut tower);
-                tower.id()
-            },
-            name,
-        )
-        .expect("spawn system runs")
-}
-
 /// Spawns one enemy from the blueprint `name` at `wave`, as a wave does,
 /// and runs its commands and spawn observers. Needs [`enemy_app`].
 pub fn spawn_enemy(app: &mut App, name: &'static str, wave: u32) -> Entity {
@@ -232,6 +185,113 @@ pub fn assert_base_stats(app: &App, enemy: Entity, health: f32, speed: f32, loot
     );
     let loot_value = enemy.get::<LootValue>().expect("enemy has LootValue");
     assert_eq!(loot_value.0, loot, "LootValue");
+}
+
+/// Puts `values` in the tuning file's asset of `T`, as the asset server
+/// does when the file is saved, and updates until the game has applied it.
+/// Call [`load_tuning`] first, or the first load would replace `values`.
+pub fn reload_tuning<T: TuningData>(app: &mut App, values: T) {
+    let handle = app.world().resource::<TuningFile<T>>().handle.clone();
+    app.world_mut()
+        .resource_mut::<Assets<T>>()
+        .insert(&handle, values)
+        .expect("the tuning file has an asset");
+    app.update(); // Sends AssetEvent::Modified.
+    app.update(); // TuningPlugin replaces Tuned<T>; the systems after it apply it.
+}
+
+/// Headless app with `TowerPlugin` and its seven tower types, for spawn
+/// and reload tests. Built on [`test_app_with_assets`]: each type loads
+/// its `stats.ron` through the asset server. The app has no `GameState`,
+/// so only the systems that run in every state run, such as the reload of
+/// a tower file.
+pub fn tower_app() -> App {
+    let mut app = test_app_with_assets();
+    app.init_asset::<Pitch>().add_plugins(TowerPlugin);
+    app.update(); // Startup: each type registers its blueprint.
+    app
+}
+
+fn tower_blueprint<'a>(registry: &'a TowerRegistry, name: &str) -> &'a TowerBlueprint {
+    registry
+        .blueprints
+        .iter()
+        .find(|b| b.name == name)
+        .unwrap_or_else(|| panic!("no blueprint named {name}"))
+}
+
+/// The cost on the blueprint `name`, which the palette shows and placement
+/// charges.
+pub fn blueprint_cost(app: &App, name: &str) -> u32 {
+    tower_blueprint(app.world().resource::<TowerRegistry>(), name).cost
+}
+
+/// Spawns one tower from the blueprint `name`, as a placement preview, and
+/// runs its commands. Needs [`tower_app`].
+pub fn spawn_tower(app: &mut App, name: &'static str) -> Entity {
+    app.world_mut()
+        .run_system_once_with(spawn_tower_system, name)
+        .expect("spawn system runs")
+}
+
+fn spawn_tower_system(
+    In(name): In<&'static str>,
+    mut commands: Commands,
+    registry: Res<TowerRegistry>,
+) -> Entity {
+    spawn_preview(&mut commands, tower_blueprint(&registry, name))
+}
+
+/// Selects the tower type `name` with its key, as the player does, and
+/// returns the preview that the selection spawns. Needs [`tower_app`].
+pub fn select_tower(app: &mut App, name: &str) -> Entity {
+    let key = tower_blueprint(app.world().resource::<TowerRegistry>(), name).key;
+    let mut keyboard = ButtonInput::<KeyCode>::default();
+    keyboard.press(key);
+    app.insert_resource(keyboard);
+    app.world_mut()
+        .run_system_once(handle_tower_selection)
+        .expect("selection system runs");
+    app.world()
+        .resource::<SelectedTower>()
+        .entity
+        .expect("the selection spawns a preview")
+}
+
+/// The `T` of `entity`. Panics if it has none.
+pub fn component<T: Component>(app: &App, entity: Entity) -> &T {
+    app.world()
+        .get::<T>(entity)
+        .unwrap_or_else(|| panic!("no {}", std::any::type_name::<T>()))
+}
+
+/// Asserts the values of a tower's `Turret`.
+pub fn assert_turret(
+    app: &App,
+    tower: Entity,
+    damage: f32,
+    range: f32,
+    cooldown: f32,
+    aim_tolerance: f32,
+) {
+    let turret = component::<Turret>(app, tower);
+    assert_eq!(turret.damage.0, damage, "Turret.damage");
+    assert_eq!(turret.range.0, range, "Turret.range");
+    assert_eq!(
+        turret.cooldown.0.duration(),
+        Duration::from_secs_f32(cooldown),
+        "Turret.cooldown"
+    );
+    assert_eq!(turret.aim_tolerance, aim_tolerance, "Turret.aim_tolerance");
+}
+
+/// Asserts a tower's `BaseCost`, and its full `TowerHealth`, which comes
+/// from the cost.
+pub fn assert_cost(app: &App, tower: Entity, cost: u32) {
+    assert_eq!(component::<BaseCost>(app, tower).0, cost, "BaseCost");
+    let health = component::<TowerHealth>(app, tower);
+    let max = cost as f32 * TOWER_HP_COST_MULT;
+    assert_eq!((health.current, health.max), (max, max), "TowerHealth");
 }
 
 /// Deterministic 40x32 grid config (equivalent to an 800x640 window).
