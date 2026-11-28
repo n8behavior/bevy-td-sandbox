@@ -4,6 +4,9 @@ sources = ["crates.io", "index.crates.io", "static.crates.io"]
 
 [session.env]
 CARGO_HOME = "$HOME/.cargo"
+# Only line tables of debug info: backtraces keep file and line (#123)
+CARGO_PROFILE_DEV_DEBUG = "line-tables-only"
+CARGO_PROFILE_TEST_DEBUG = "line-tables-only"
 
 [session.volumes]
 bevy-td-sandbox-cargo = "$HOME/.cargo"
