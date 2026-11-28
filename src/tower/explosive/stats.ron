@@ -1,0 +1,17 @@
+// Explosive: shells that also damage the enemies near the hit.
+//
+// Each tower reads these values when it is spawned: a change applies to
+// towers placed after it, not to those on the field.
+(
+    cost: 125, // scrap; tower HP is cost × 3
+    damage: 25.0, // hit points to the enemy it hits
+    range: 100.0, // world units (a tile is 20)
+    cooldown: 3.33, // seconds between shots
+    aim_tolerance: 0.15, // radians off target at which it fires
+    aoe: (
+        radius: 70.0, // world units around the hit
+        damage: 25.0, // hit points to each other enemy in it, falling to 0 at the edge
+    ),
+    collect_range: 30.0, // world units: reach of its scrap pickup
+    projectile_speed: 200.0, // world units per second
+)

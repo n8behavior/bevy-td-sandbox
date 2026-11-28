@@ -1,6 +1,8 @@
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::time::Duration;
 
+use bevy::asset::io::embedded::EmbeddedAssetRegistry;
 use bevy::camera::{CameraProjection, ComputedCameraValues, RenderTargetInfo};
 use bevy::ecs::system::RunSystemOnce;
 use bevy::prelude::*;
@@ -12,8 +14,8 @@ use bevy_td_sandbox::camera::components::{CameraController, ScreenShake};
 use bevy_td_sandbox::camera::systems::{apply_screen_shake, camera_reset};
 use bevy_td_sandbox::common::constants::{
     ENDLESS_STARTING_SCRAP, PAPER_COLOR, PILE_COLLECTOR_RANGE, PILE_COLOR, PILE_MAX_RADIUS,
-    PILE_PREVIEW_COLOR, PUDDLE_SLOW_FACTOR, RADIOACTIVE_DPS, RUBBLE_TOWER_COLOR,
-    SCRAP_MAGNET_RANGE, STARTING_SCRAP, TILE_SIZE,
+    PILE_PREVIEW_COLOR, PUDDLE_SLOW_FACTOR, RADIOACTIVE_DPS, RUBBLE_TOWER_COLOR, STARTING_SCRAP,
+    TILE_SIZE,
 };
 use bevy_td_sandbox::common::shapes::Shape;
 use bevy_td_sandbox::economy::components::ScrapDrop;
@@ -64,19 +66,23 @@ use bevy_td_sandbox::tower::placement::{
     SelectedTower, SellText, confirm_tower_placement, handle_tower_selection, reset_tower_serials,
     sell_tower, sell_towers_under_pile, update_placing_tower,
 };
+use bevy_td_sandbox::tower::scrap_gun::ScrapGunStats;
+use bevy_td_sandbox::tower::scrap_magnet::ScrapMagnetStats;
 use bevy_td_sandbox::tower::systems::{
     default_fire_observer, on_tower_becomes_rubble, scrap_magnet_collect, slow_aura,
     turret_state_machine,
 };
+use bevy_td_sandbox::tower::tuning::TowerStatsSystems;
 use bevy_td_sandbox::tower::upgrade::{
     InspectedTower, Magnet, PanelSections, Primary, UpgradeApplied, UpgradeKind, UpgradeTrack,
     apply_repair, apply_track_upgrade, register_default_panel_sections, setup_upgrade_panel,
     update_upgrade_panel,
 };
+use bevy_td_sandbox::tuning::{Tuned, TuningFile};
 use bevy_td_sandbox::ui::hud::*;
 use bevy_td_sandbox::ui::tower_menu::{
     PaletteCost, TowerPaletteIndex, UNAFFORDABLE_COLOR, WavePreviewPanel, highlight_selected_tower,
-    setup_tower_palette, tint_palette_costs, update_wave_preview,
+    refresh_tower_palette, setup_tower_palette, tint_palette_costs, update_wave_preview,
 };
 use bevy_td_sandbox::wave::resources::{WaveConfig, WaveManager};
 use bevy_td_sandbox::wave::systems::{
@@ -439,12 +445,17 @@ fn no_cells_are_tinted_at_the_cap() {
 // Pile constants
 // ---------------------------------------------------------------------------
 
+/// The Magnet's shipped `stats.ron`.
+fn magnet_file() -> ScrapMagnetStats {
+    bevy_td_sandbox::tuning::parse(include_bytes!("../src/tower/scrap_magnet/stats.ron")).unwrap()
+}
+
 #[test]
 fn pile_collector_range_derives_from_magnet() {
     assert_eq!(
         PILE_COLLECTOR_RANGE,
-        SCRAP_MAGNET_RANGE * 1.5,
-        "pile collector range should be 1.5x the Scrap Magnet range"
+        magnet_file().range * 1.5,
+        "pile collector range should be 1.5x the range in the Magnet's stats.ron"
     );
 }
 
@@ -2717,6 +2728,71 @@ fn tower_highlight_deselected() {
     assert!(all_none, "all buttons should be deselected");
 }
 
+// ---------------------------------------------------------------------------
+// A saved tower file: palette and preview
+// ---------------------------------------------------------------------------
+
+/// What `just run` does when `src/tower/scrap_gun/stats.ron` is saved with
+/// the ScrapGun selected: `embedded_watcher` puts the new file in the
+/// embedded registry, and the asset server reloads it. The palette shows
+/// the new cost, and the preview, which the next click places, has the new
+/// values.
+#[test]
+fn saved_scrap_gun_file_updates_the_palette_and_the_preview() {
+    let mut app = tower_app();
+    add_shapes(&mut app); // The palette shows each tower's shape.
+    app.insert_resource(GameMode::Classic);
+    app.add_systems(Update, refresh_tower_palette.after(TowerStatsSystems));
+    app.world_mut()
+        .run_system_once(setup_tower_palette)
+        .expect("palette setup runs");
+    load_tuning::<ScrapGunStats>(&mut app);
+    let old_preview = select_tower(&mut app, "ScrapGun");
+
+    let saved = "(
+        cost: 999,
+        damage: 99.0,
+        range: 80.0,
+        cooldown: 1.0,
+        aim_tolerance: 0.15,
+        collect_range: 30.0,
+        projectile_speed: 200.0,
+    )";
+    let path = app
+        .world()
+        .resource::<TuningFile<ScrapGunStats>>()
+        .path
+        .clone();
+    app.world()
+        .resource::<EmbeddedAssetRegistry>()
+        .insert_asset(PathBuf::new(), path.path(), saved.as_bytes());
+    app.world().resource::<AssetServer>().reload(path);
+    update_until(&mut app, |world| {
+        world.resource::<Tuned<ScrapGunStats>>().0.cost == 999
+    });
+
+    // Each palette entry is its key and name, with the cost in a span.
+    let mut costs = app
+        .world_mut()
+        .query_filtered::<(&TextSpan, &ChildOf), With<PaletteCost>>();
+    let world = app.world();
+    let labels: Vec<String> = costs
+        .iter(world)
+        .map(|(cost, parent)| {
+            let name = world.get::<Text>(parent.parent()).expect("a palette text");
+            format!("{}{}", name.0, cost.0)
+        })
+        .collect();
+    assert!(
+        labels.iter().any(|label| label == "1: ScrapGun  999$"),
+        "{labels:?}"
+    );
+    let preview = app.world().resource::<SelectedTower>().entity.unwrap();
+    assert_ne!(preview, old_preview, "the preview is spawned again");
+    assert_eq!(component::<BaseCost>(&app, preview).0, 999);
+    assert_eq!(component::<Turret>(&app, preview).damage.0, 99.0);
+}
+
 // ===========================================================================
 // Endless mode — game-over (three-fold gate) and spawn guards
 // ===========================================================================
@@ -2837,6 +2913,9 @@ fn endless_spawn_app() -> App {
         spawn_timer: Timer::from_seconds(1.5, TimerMode::Repeating),
         enemies_spawned: 0,
     });
+    // The spawn system needs it. `FixedUpdate` runs only once enough real
+    // time has passed, so without it a slow machine panics the tests.
+    app.init_resource::<EnemyRegistry>();
 
     // The system needs a registry whenever a fixed tick runs, which a slow
     // update allows.
@@ -4216,6 +4295,8 @@ fn assert_blast_scaled(name: &'static str, hp_fraction: f32, effectiveness: f32)
     insert_pile(&mut app, 0);
     app.init_resource::<TowerRegistry>();
     app.init_resource::<PanelSections>();
+    // The reload of a tower file reads the selection.
+    app.init_resource::<SelectedTower>();
     app.add_plugins((ExplosivePlugin, MortarPlugin));
     app.add_observer(default_fire_observer);
     app.add_systems(Update, turret_state_machine);
@@ -4582,7 +4663,7 @@ fn a_tower_collecting_a_drop_writes_its_id() {
     };
     let tower = TowerBuilder::new().id(magnet).spawn(&mut app);
     app.world_mut().entity_mut(tower).insert(ScrapCollector {
-        range: SCRAP_MAGNET_RANGE,
+        range: magnet_file().range,
     });
     // Another tower made the kill, and the drop still credits it.
     let killer = DamageSource::Tower(TowerId {

@@ -3,7 +3,8 @@
 //! Towers progress through `TowerState`: `Placing` (preview at cursor),
 //! `Active` (operational on the grid), and `Rubble` (destroyed, repairable).
 //!
-//! Each tower type registers a `TowerBlueprint` via its plugin. Ring visuals
+//! Each tower type registers a `TowerBlueprint` via its plugin, and reads
+//! its numbers from the `stats.ron` in its module (`tuning`). Ring visuals
 //! (range, slow-aura, collection-aura) are spawned reactively when the
 //! corresponding config component (`RangeRingConfig`, `SlowAuraRingConfig`,
 //! `CollectionAuraRingConfig`) is added to an entity.
@@ -20,10 +21,12 @@ pub mod scrap_magnet;
 pub mod systems;
 pub mod tar_pit;
 pub mod targeting;
+pub mod tuning;
 pub mod upgrade;
 
 use crate::shader::{CircleMaterial, CircleMesh};
 use crate::states::{GameState, PlayPhase};
+use crate::tuning::TuningReloadSystems;
 use bevy::prelude::*;
 use bevy::sprite_render::MeshMaterial2d;
 
@@ -287,6 +290,12 @@ impl Plugin for TowerPlugin {
                 chain_lightning::ChainLightningPlugin,
                 mortar::MortarPlugin,
             ))
+            .configure_sets(
+                Update,
+                tuning::TowerStatsSystems
+                    .after(TuningReloadSystems)
+                    .before(placement::handle_tower_selection),
+            )
             .add_systems(Startup, upgrade::register_default_panel_sections)
             .add_systems(PostStartup, sort_blueprints)
             .add_systems(

@@ -277,15 +277,19 @@ grid.is_path_viable(start, goal) // -> bool
 
 ## Tuning data
 
-A type's tuning numbers (health, speed, loot, ability values) live in a RON
-file next to its module, not in Rust constants: `src/enemy/<name>/stats.ron`.
-Which components a type has stays in Rust. The machinery is `src/tuning.rs`.
+A type's tuning numbers (health, speed, loot, cost, damage, range, ability
+values) live in a RON file next to its module, not in Rust constants:
+`src/enemy/<name>/stats.ron` and `src/tower/<name>/stats.ron`. Which
+components a type has stays in Rust. The machinery is `src/tuning.rs`, plus
+`src/tower/tuning.rs` for towers.
 
 - **Hot reload:** with `just run` from the repository root, save the file and
   the game picks up the new values (`embedded_watcher`, `native` feature).
   Web and release builds use the values compiled in.
 - **A reload changes only new spawns.** Code reads `Tuned<T>` when it spawns
-  something; entities already on the field keep their values.
+  something; entities already on the field keep their values. Placed towers
+  keep theirs too: upgrades scale their live values, and a placed tower
+  carries state (damage taken, cooldowns, `TowerCost`).
 - **Errors:** a mistyped field is an error (`deny_unknown_fields`), and so is
   a value that `validate()` rejects. A bad file on reload is logged with its
   path, line and column, and the old values stay.
@@ -309,6 +313,21 @@ To add a file for a new type:
 5. Test that the file parses (`tuning::parse`) and that a spawn matches it.
    Tests that load assets use `test_app_with_assets()` (the watcher is off);
    `enemy_app()` and `spawn_enemy()` in `test_helpers.rs` set up enemies.
+
+A tower type also:
+
+- Implements `TowerStats` (`src/tower/tuning.rs`): `NAME` is its blueprint's
+  name, and `cost()` its one cost field. The blueprint's `cost`, `BaseCost`
+  and HP (`TowerHealth::for_cost`) all come from it.
+- Adds `TowerStatsPlugin::<MyStats>` after `embedded_tuning!`, and reads
+  `Tuned<MyStats>` in its `register` for the blueprint's cost at Startup.
+- Shows a reload at once. `TowerStatsPlugin` sets the blueprint's cost
+  again. If that tower type is selected, it spawns the placement preview
+  again (`placement::spawn_preview`, which every preview goes through), so
+  the next click places a tower with the new values. The palette rewrites
+  its cost text whenever `TowerRegistry` changes (`refresh_tower_palette`).
+- Is tested with `tower_app()`, `spawn_tower()`, `select_tower()` and
+  `reload_tuning()` from `test_helpers.rs`.
 
 ## Gameplay Records
 

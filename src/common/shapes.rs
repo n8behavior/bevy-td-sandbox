@@ -251,7 +251,7 @@ impl Plugin for ShapesPlugin {
 mod tests {
     use super::*;
     use crate::enemy::components::EnemyRegistry;
-    use crate::test_helpers::{enemy_app, spawn_tower_blueprint, tower_registry_app};
+    use crate::test_helpers::{enemy_app, spawn_tower, tower_app};
     use crate::tower::components::{TargetingMode, TowerRegistry};
 
     /// Side of the masks the tests compare.
@@ -335,7 +335,7 @@ mod tests {
 
     #[test]
     fn each_tower_with_a_targeting_letter_covers_it() {
-        let mut app = tower_registry_app();
+        let mut app = tower_app();
         let towers: Vec<_> = app
             .world()
             .resource::<TowerRegistry>()
@@ -345,7 +345,7 @@ mod tests {
             .collect();
         let mut with_letter = 0;
         for (name, shape) in towers {
-            let tower = spawn_tower_blueprint(&mut app, name);
+            let tower = spawn_tower(&mut app, name);
             if app.world().get::<TargetingMode>(tower).is_some() {
                 with_letter += 1;
                 assert!(
@@ -359,7 +359,7 @@ mod tests {
 
     #[test]
     fn no_two_tower_or_enemy_types_share_a_shape() {
-        let towers = tower_registry_app();
+        let towers = tower_app();
         let enemies = enemy_app();
         let tower_shapes = towers
             .world()

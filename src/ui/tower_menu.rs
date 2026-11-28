@@ -147,7 +147,7 @@ pub fn setup_tower_palette(
                         ))
                         .with_children(|text| {
                             text.spawn((
-                                TextSpan::new(format!("{}$", blueprint.cost)),
+                                TextSpan::new(format_palette_cost(blueprint.cost)),
                                 PaletteCost(i),
                                 TextColor(blueprint.ui_color),
                                 font.clone(),
@@ -193,6 +193,20 @@ pub fn setup_tower_palette(
     ));
 }
 
+/// Rewrites the cost text of each palette button from the registry. Runs
+/// when the registry changes, as when a reload of a tower's `stats.ron`
+/// changes its cost.
+pub fn refresh_tower_palette(
+    registry: Res<TowerRegistry>,
+    mut costs: Query<(&PaletteCost, &mut TextSpan)>,
+) {
+    for (cost, mut span) in &mut costs {
+        if let Some(blueprint) = registry.blueprints.get(cost.0) {
+            span.0 = format_palette_cost(blueprint.cost);
+        }
+    }
+}
+
 pub fn highlight_selected_tower(
     selected: Res<SelectedTower>,
     mut buttons: Query<(&TowerPaletteIndex, &mut BackgroundColor)>,
@@ -230,6 +244,11 @@ pub fn tint_palette_costs(
 // ---------------------------------------------------------------------------
 // Pure formatting helpers (testable without ECS)
 // ---------------------------------------------------------------------------
+
+/// Formats the cost of a palette button, for example "125$".
+pub(crate) fn format_palette_cost(cost: u32) -> String {
+    format!("{cost}$")
+}
 
 /// Formats the targeting mode legend for the tower palette.
 ///

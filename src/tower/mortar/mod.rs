@@ -23,19 +23,59 @@ use std::time::Duration;
 
 use bevy::audio::Volume;
 use bevy::prelude::*;
+use serde::Deserialize;
 
-use crate::common::constants::{MAGNET_AURA_COLOR, TOWER_HP_COST_MULT};
+use crate::common::constants::MAGNET_AURA_COLOR;
 use crate::common::shapes::Shape;
 use crate::states::{GameState, PlayPhase};
 use crate::tower::components::*;
 use crate::tower::events::TowerFired;
+use crate::tower::tuning::{AoeStats, TowerStats, TowerStatsPlugin, require_cost};
 use crate::tower::upgrade::{Magnet, Primary, UpgradeApplied, UpgradeTrack, apply_track_upgrade};
+use crate::tuning::{Tuned, TuningData, embedded_tuning, require_positive};
 
 use components::{Mortar, ReloadKind, ReloadSecs};
 
 const FIRE_HZ: f32 = 165.0;
 const FIRE_MS: u64 = 320;
 const FIRE_VOLUME: f32 = 0.45;
+
+/// The Mortar's tuning numbers, from `stats.ron` next to this file.
+#[derive(Asset, TypePath, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MortarStats {
+    pub cost: u32,
+    pub damage: f32,
+    pub range: f32,
+    pub cooldown: f32,
+    pub aim_tolerance: f32,
+    pub aoe: AoeStats,
+    /// Seconds after each shot before the Mortar can aim again.
+    pub reload: f32,
+    pub collect_range: f32,
+    pub projectile_speed: f32,
+}
+
+impl TuningData for MortarStats {
+    fn validate(&self) -> Result<(), String> {
+        require_cost(self.cost)?;
+        require_positive("range", self.range)?;
+        require_positive("cooldown", self.cooldown)?;
+        require_positive("aim_tolerance", self.aim_tolerance)?;
+        self.aoe.validate()?;
+        require_positive("reload", self.reload)?;
+        require_positive("collect_range", self.collect_range)?;
+        require_positive("projectile_speed", self.projectile_speed)
+    }
+}
+
+impl TowerStats for MortarStats {
+    const NAME: &'static str = "Mortar";
+
+    fn cost(&self) -> u32 {
+        self.cost
+    }
+}
 
 #[derive(Resource)]
 struct FireSound(Handle<Pitch>);
@@ -44,7 +84,9 @@ pub struct MortarPlugin;
 
 impl Plugin for MortarPlugin {
     fn build(&self, app: &mut App) {
-        app.add_message::<UpgradeApplied<ReloadKind>>()
+        embedded_tuning!(app, MortarStats, "stats.ron");
+        app.add_plugins(TowerStatsPlugin::<MortarStats>::default())
+            .add_message::<UpgradeApplied<ReloadKind>>()
             .add_systems(
                 Startup,
                 (register, init_fire_sound, systems::register_mortar_section),
@@ -92,73 +134,120 @@ fn on_tower_fired(
     }
 }
 
-fn register(mut registry: ResMut<TowerRegistry>) {
+fn register(mut registry: ResMut<TowerRegistry>, stats: Res<Tuned<MortarStats>>) {
     registry.blueprints.push(TowerBlueprint {
-        name: "Mortar",
-        cost: 200,
+        name: MortarStats::NAME,
+        cost: stats.0.cost,
         color: Color::srgb(0.55, 0.4, 0.25),
         ui_color: Color::srgb(0.85, 0.6, 0.35),
         shape: Shape::Hexagon,
         key: KeyCode::Digit7,
         special_label: "RELOAD",
         spawn_fn: |cmds| {
-            let damage = 35.0;
-            let range = 130.0;
-            let cooldown = 0.5;
-            let aim_tolerance = 0.18;
-            let aoe_radius = 90.0;
-            let aoe_damage = 35.0;
-            let reload_secs = 3.0;
             let color = Color::srgb(0.55, 0.4, 0.25);
-            let collect_range = 30.0;
             cmds.insert((
-                RangeRingConfig {
-                    range,
-                    color: Color::srgba(0.85, 0.55, 0.2, 0.15),
-                },
-                ScrapCollector {
-                    range: collect_range,
-                },
                 Mortar,
                 CustomFire,
                 BlocksNav,
                 TargetingMode::default(),
-                Turret::new(Damage(damage), Range(range), cooldown, aim_tolerance),
                 TowerColor(color),
-                ProjectileVisuals {
-                    speed: 220.0,
-                    color: Color::srgb(0.95, 0.7, 0.4),
-                    size: Vec2::splat(8.0),
-                    trail_color: Color::srgb(0.85, 0.55, 0.25),
-                    trail_interval: 0.04,
-                    particle_size: 5.0,
-                    particle_lifetime: 0.35,
-                },
-                AoEOnHit {
-                    radius: aoe_radius,
-                    damage: aoe_damage,
-                },
-                ReloadSecs(reload_secs),
-            ));
-            cmds.insert((
                 UpgradeTrack::<Primary>::default(),
                 UpgradeTrack::<ReloadKind>::default(),
-                TowerName("Mortar"),
-                PanelStats::default(),
-                BaseCost(200),
-            ));
-            let max_hp = 200.0 * TOWER_HP_COST_MULT;
-            cmds.insert(TowerHealth {
-                current: max_hp,
-                max: max_hp,
-            });
-            cmds.insert((
                 UpgradeTrack::<Magnet>::default(),
-                CollectionAuraRingConfig {
-                    range: collect_range,
-                    color: MAGNET_AURA_COLOR,
-                },
+                TowerName(MortarStats::NAME),
+                PanelStats::default(),
             ));
+            // The stats are read when this command runs, so a reload of
+            // `stats.ron` shows on the next spawn.
+            cmds.queue(|mut entity: EntityWorldMut| {
+                let stats = entity.resource::<Tuned<MortarStats>>().0.clone();
+                entity.insert((
+                    Turret::new(
+                        Damage(stats.damage),
+                        Range(stats.range),
+                        stats.cooldown,
+                        stats.aim_tolerance,
+                    ),
+                    RangeRingConfig {
+                        range: stats.range,
+                        color: Color::srgba(0.85, 0.55, 0.2, 0.15),
+                    },
+                    ProjectileVisuals {
+                        speed: stats.projectile_speed,
+                        color: Color::srgb(0.95, 0.7, 0.4),
+                        size: Vec2::splat(8.0),
+                        trail_color: Color::srgb(0.85, 0.55, 0.25),
+                        trail_interval: 0.04,
+                        particle_size: 5.0,
+                        particle_lifetime: 0.35,
+                    },
+                    AoEOnHit {
+                        radius: stats.aoe.radius,
+                        damage: stats.aoe.damage,
+                    },
+                    ReloadSecs(stats.reload),
+                    ScrapCollector {
+                        range: stats.collect_range,
+                    },
+                    CollectionAuraRingConfig {
+                        range: stats.collect_range,
+                        color: MAGNET_AURA_COLOR,
+                    },
+                    BaseCost(stats.cost),
+                    TowerHealth::for_cost(stats.cost),
+                ));
+            });
         },
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_helpers::{
+        assert_cost, assert_turret, blueprint_cost, component, spawn_tower, tower_app,
+    };
+    use crate::tuning::parse;
+
+    fn file_stats() -> MortarStats {
+        parse(include_bytes!("stats.ron")).unwrap()
+    }
+
+    #[test]
+    fn stats_file_parses_and_validates() {
+        file_stats();
+    }
+
+    #[test]
+    fn spawned_mortar_matches_its_file() {
+        let mut app = tower_app();
+        let tower = spawn_tower(&mut app, "Mortar");
+        let stats = file_stats();
+
+        assert_turret(
+            &app,
+            tower,
+            stats.damage,
+            stats.range,
+            stats.cooldown,
+            stats.aim_tolerance,
+        );
+        let aoe = component::<AoEOnHit>(&app, tower);
+        assert_eq!(
+            (aoe.radius, aoe.damage),
+            (stats.aoe.radius, stats.aoe.damage),
+            "AoEOnHit"
+        );
+        assert_eq!(
+            component::<ReloadSecs>(&app, tower).0,
+            stats.reload,
+            "ReloadSecs"
+        );
+        let visuals = component::<ProjectileVisuals>(&app, tower);
+        assert_eq!(visuals.speed, stats.projectile_speed, "ProjectileVisuals");
+        let collector = component::<ScrapCollector>(&app, tower);
+        assert_eq!(collector.range, stats.collect_range, "ScrapCollector");
+        assert_cost(&app, tower, stats.cost);
+        assert_eq!(blueprint_cost(&app, "Mortar"), stats.cost);
+    }
 }

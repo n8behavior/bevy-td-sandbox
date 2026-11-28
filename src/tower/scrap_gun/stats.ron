@@ -1,0 +1,13 @@
+// ScrapGun: the cheap all-rounder. One projectile at a time.
+//
+// Each tower reads these values when it is spawned: a change applies to
+// towers placed after it, not to those on the field.
+(
+    cost: 50, // scrap; tower HP is cost × 3
+    damage: 10.0, // hit points per shot
+    range: 80.0, // world units (a tile is 20)
+    cooldown: 1.0, // seconds between shots
+    aim_tolerance: 0.15, // radians off target at which it fires
+    collect_range: 30.0, // world units: reach of its scrap pickup
+    projectile_speed: 200.0, // world units per second
+)
