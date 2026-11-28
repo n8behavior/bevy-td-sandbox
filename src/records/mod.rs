@@ -6,6 +6,15 @@
 //! stable names it needs ([`TowerId`], the enemy's `EnemyName`), so a reader
 //! never has to look up an entity that may be gone by the time it reads.
 //!
+//! The records, and the code that writes each one:
+//!
+//! - [`DamageDealt`]: `enemy::damage::damage_enemy`, for each hit on an enemy.
+//! - [`EnemyKilled`]: `check_enemy_death`, with the source of the killing blow.
+//! - [`ScrapCollected`]: `scrap_magnet_collect`, for each drop picked up.
+//! - [`ScrapStolen`]: `enemy_reached_pile`, each time a thief reaches the pile.
+//! - [`TowerDamaged`]: `attacks_towers_system`, for each attack on a tower.
+//! - [`TowerPlaced`] and [`TowerSold`]: the start and the end of a tower.
+//!
 //! Records are for counting, not for reacting. Something that must happen
 //! now (damage, a flash, particles) is a trigger: an `Event` with observers,
 //! such as `projectile::events::ProjectileHit`.
@@ -45,11 +54,102 @@ pub struct DamageDealt {
     pub overkill: f32,
 }
 
+/// An enemy killed. Written by `check_enemy_death` when it triggers
+/// `EnemyDied`.
+///
+/// The killer is the source of the hit that took the enemy's last health
+/// (`enemy::components::LastDamagedBy`). A later hit on an enemy already at
+/// 0 HP deals nothing, so it doesn't take the kill. Assists can be computed
+/// from the enemy's `DamageDealt` records.
+#[derive(Message, Clone, Copy, Debug)]
+pub struct EnemyKilled {
+    pub enemy: Entity,
+    /// The enemy's `EnemyName`.
+    pub kind: Option<&'static str>,
+    /// `None` only if nothing ever damaged it, e.g. a test that sets
+    /// `Health`.
+    pub killer: Option<DamageSource>,
+    /// `LootValue` plus `StolenScrap`: the value of its drop.
+    pub loot: u32,
+}
+
+/// What picked up a scrap drop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Collector {
+    /// The scrap pile's own collector.
+    Pile,
+    /// A placed tower with a `ScrapCollector`.
+    Tower(TowerId),
+}
+
+/// A scrap drop picked up and added to the pile. Written by
+/// `scrap_magnet_collect`.
+#[derive(Message, Clone, Copy, Debug)]
+pub struct ScrapCollected {
+    pub collector: Collector,
+    /// The drop's value.
+    pub amount: u32,
+    /// The source credited with the kill that made the drop, whoever picks
+    /// it up.
+    pub dropped_by: Option<DamageSource>,
+}
+
+/// A scrap thief reached the pile. Written by `enemy_reached_pile`, once
+/// for each thief that gets there, so it also counts the visits.
+#[derive(Message, Clone, Copy, Debug)]
+pub struct ScrapStolen {
+    pub enemy: Entity,
+    /// The thief's `EnemyName`.
+    pub kind: Option<&'static str>,
+    /// Scrap taken from the pile: 0 when the pile is empty.
+    pub amount: u32,
+}
+
+/// One attack on a tower. Written by `attacks_towers_system`.
+#[derive(Message, Clone, Copy, Debug)]
+pub struct TowerDamaged {
+    pub tower: TowerId,
+    pub attacker: Entity,
+    /// The attacker's `EnemyName`.
+    pub attacker_kind: Option<&'static str>,
+    /// The attack's damage.
+    pub raw: f32,
+    /// Health removed: at most the health the tower had left.
+    pub dealt: f32,
+    /// True only on the hit that turns the tower to rubble.
+    pub destroyed: bool,
+}
+
+/// A tower placed: the start of its record. Written by
+/// `confirm_tower_placement`.
+#[derive(Message, Clone, Copy, Debug)]
+pub struct TowerPlaced {
+    pub tower: TowerId,
+    /// Scrap paid for it.
+    pub cost: u32,
+}
+
+/// A tower sold, rubble or not: the end of its record. Written by
+/// `TowerSales::sell`, for a right-click sale and for the pile growing over
+/// the tower.
+#[derive(Message, Clone, Copy, Debug)]
+pub struct TowerSold {
+    pub tower: TowerId,
+    /// Scrap returned to the pile.
+    pub refund: u32,
+}
+
 /// Registers the record messages.
 pub struct RecordsPlugin;
 
 impl Plugin for RecordsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_message::<DamageDealt>();
+        app.add_message::<DamageDealt>()
+            .add_message::<EnemyKilled>()
+            .add_message::<ScrapCollected>()
+            .add_message::<ScrapStolen>()
+            .add_message::<TowerDamaged>()
+            .add_message::<TowerPlaced>()
+            .add_message::<TowerSold>();
     }
 }

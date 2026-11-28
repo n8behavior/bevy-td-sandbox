@@ -10,6 +10,7 @@ use crate::pathfinding::GridChanged;
 use crate::pile::events::PileGrew;
 use crate::pile::resources::{PileScrap, PileState};
 use crate::pile::spending::Spending;
+use crate::records::{TowerPlaced, TowerSold};
 use crate::states::GameState;
 use crate::stats::resources::RunStats;
 
@@ -247,7 +248,8 @@ pub fn tint_placing_tower(
     }
 }
 
-/// On left-click, commit the placing tower to the grid.
+/// On left-click, commit the placing tower to the grid, and write a
+/// `TowerPlaced` record with its new `TowerId`.
 pub fn confirm_tower_placement(
     mut commands: Commands,
     mouse: Res<ButtonInput<MouseButton>>,
@@ -271,6 +273,7 @@ pub fn confirm_tower_placement(
     config: Res<GridConfig>,
     mut serials: ResMut<TowerSerials>,
     mut stats: Option<ResMut<RunStats>>,
+    mut records: MessageWriter<TowerPlaced>,
 ) {
     if !mouse.just_pressed(MouseButton::Left) {
         return;
@@ -334,13 +337,18 @@ pub fn confirm_tower_placement(
             commands.entity(child).despawn();
         }
     }
+    let id = TowerId {
+        kind: blueprint.name,
+        serial: serials.next(blueprint.name),
+        cell: grid_pos,
+    };
+    records.write(TowerPlaced {
+        tower: id,
+        cost: blueprint.cost,
+    });
     commands.entity(entity).insert((
         GridCell { coord: grid_pos },
-        TowerId {
-            kind: blueprint.name,
-            serial: serials.next(blueprint.name),
-            cell: grid_pos,
-        },
+        id,
         TowerCost(blueprint.cost),
         Sprite::from_color(blueprint.color, Vec2::splat(TILE_SIZE - 2.0)),
         Transform::from_translation(snap_pos.extend(0.5)).with_scale(Vec3::ZERO),
@@ -399,6 +407,7 @@ pub struct TowerSales<'w, 's> {
             &'static TowerCost,
             Has<BlocksNav>,
             &'static TowerState,
+            &'static TowerId,
         ),
         With<Tower>,
     >,
@@ -407,15 +416,17 @@ pub struct TowerSales<'w, 's> {
     inspected: ResMut<'w, InspectedTower>,
     stats: Option<ResMut<'w, RunStats>>,
     config: Res<'w, GridConfig>,
+    records: MessageWriter<'w, TowerSold>,
 }
 
 impl TowerSales<'_, '_> {
     /// Sell a placed tower for 60% of its `TowerCost`: refund the wallet,
-    /// make its cell passable again if it blocked paths, stop inspecting
-    /// it, despawn it, trigger `GridChanged`, and float the refund over its
-    /// cell. Does nothing for an entity that is not a placed tower.
+    /// write a `TowerSold` record with its `TowerId`, make its cell
+    /// passable again if it blocked paths, stop inspecting it, despawn it,
+    /// trigger `GridChanged`, and float the refund over its cell. Does
+    /// nothing for an entity that is not a placed tower.
     pub fn sell(&mut self, tower: Entity) {
-        let Ok((cell, cost, blocks_nav, state)) = self.towers.get(tower) else {
+        let Ok((cell, cost, blocks_nav, state, id)) = self.towers.get(tower) else {
             return;
         };
         if !state.is_placed() {
@@ -425,6 +436,7 @@ impl TowerSales<'_, '_> {
 
         let refund = super::upgrade::sell_refund(cost.0);
         self.pile_scrap.amount += refund;
+        self.records.write(TowerSold { tower: *id, refund });
 
         if let Some(stats) = self.stats.as_mut() {
             stats.towers_sold += 1;

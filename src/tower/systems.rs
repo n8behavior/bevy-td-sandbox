@@ -10,7 +10,7 @@ use crate::enemy::components::{Enemy, Health, SlowEffect};
 use crate::grid::systems::grid_to_world_cfg;
 use crate::pile::resources::{PileGrowth, PileScrap, PileState};
 use crate::projectile::components::{AoEPayload, Projectile, TrailEmitter};
-use crate::records::DamageSource;
+use crate::records::{Collector, DamageSource, ScrapCollected};
 use crate::stats::resources::RunStats;
 
 use super::components::*;
@@ -400,22 +400,32 @@ pub fn rotate_towers_to_target(
 /// Pull scrap drops toward the nearest scrap collector in range; auto-collect on contact.
 /// Matches the pile, magnet tower, and mechanical towers with ScrapCollector.
 /// A collected drop adds its value to both the wallet and the pile's growth
-/// total: it is the only income.
+/// total: it is the only income. Each drop collected writes a
+/// `ScrapCollected` record.
 pub fn scrap_magnet_collect(
-    collectors: Query<(&Transform, &ScrapCollector, Option<&TowerState>), Without<ScrapDrop>>,
+    collectors: Query<
+        (
+            &Transform,
+            &ScrapCollector,
+            Option<&TowerState>,
+            Option<&TowerId>,
+        ),
+        Without<ScrapDrop>,
+    >,
     mut drops: Query<(Entity, &ScrapDrop, &mut Transform), Without<ScrapCollector>>,
     mut pile_scrap: ResMut<PileScrap>,
     mut growth: ResMut<PileGrowth>,
     mut commands: Commands,
     time: Res<Time>,
     mut stats: Option<ResMut<RunStats>>,
+    mut records: MessageWriter<ScrapCollected>,
 ) {
     for (entity, drop, mut drop_tf) in &mut drops {
         let drop_pos = drop_tf.translation.truncate();
 
         // Find nearest collector in range.
-        let mut best: Option<(Vec2, f32, f32)> = None;
-        for (col_tf, collector, tower_state) in &collectors {
+        let mut best: Option<(Vec2, f32, f32, Collector)> = None;
+        for (col_tf, collector, tower_state, tower_id) in &collectors {
             // Skip towers that aren't operational (placing or rubble).
             // Non-tower collectors (pile) have no TowerState and are always valid.
             if tower_state.is_some_and(|s| !s.is_operational()) {
@@ -423,18 +433,26 @@ pub fn scrap_magnet_collect(
             }
             let col_pos = col_tf.translation.truncate();
             let dist = col_pos.distance(drop_pos);
-            if dist <= collector.range && best.is_none_or(|(_, d, _)| dist < d) {
-                best = Some((col_pos, dist, collector.range));
+            if dist <= collector.range && best.is_none_or(|(_, d, _, _)| dist < d) {
+                // Placed towers have an id; the pile is the one collector
+                // without (previews have none but aren't operational).
+                let who = tower_id.map_or(Collector::Pile, |id| Collector::Tower(*id));
+                best = Some((col_pos, dist, collector.range, who));
             }
         }
 
-        if let Some((col_pos, dist, range)) = best {
+        if let Some((col_pos, dist, range, who)) = best {
             if dist < MAGNET_COLLECT_RADIUS {
                 pile_scrap.amount += drop.value;
                 growth.total += drop.value;
                 if let Some(stats) = stats.as_mut() {
                     stats.scrap_collected += drop.value;
                 }
+                records.write(ScrapCollected {
+                    collector: who,
+                    amount: drop.value,
+                    dropped_by: drop.dropped_by,
+                });
                 commands.trigger(PlaySound(GameSound::ScrapCollected));
                 commands.entity(entity).despawn();
             } else {

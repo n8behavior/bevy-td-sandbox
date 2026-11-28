@@ -18,12 +18,15 @@ use bevy::ecs::system::EntityCommands;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 
+use crate::records::DamageSource;
+
 // ---------------------------------------------------------------------------
 // Core marker + identity
 // ---------------------------------------------------------------------------
 
 /// Marker for any active enemy entity.
 #[derive(Component)]
+#[require(LastDamagedBy)]
 pub struct Enemy;
 
 /// Blueprint name copied onto the entity at spawn time. Observers that need
@@ -43,6 +46,13 @@ pub struct Health {
     pub current: f32,
     pub max: f32,
 }
+
+/// The source of the last hit that removed health, so of the killing blow
+/// once the enemy dies. Set by `enemy::damage::damage_enemy`; every enemy
+/// has one (`Enemy` requires it). It stays on a dying enemy until its
+/// `DeathAnimation` ends, so `EnemyDied` observers can read it.
+#[derive(Component, Default, Clone, Copy, Debug)]
+pub struct LastDamagedBy(pub Option<DamageSource>);
 
 /// Movement speed. `current` is what `enemy_movement` consumes each tick;
 /// `apply_slow_effects` resets it from `base` and applies any active slow.

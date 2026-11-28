@@ -5,7 +5,7 @@ use bevy::prelude::*;
 
 use crate::records::{DamageDealt, DamageSource};
 
-use super::components::Health;
+use super::components::{Health, LastDamagedBy};
 
 /// Every system that damages enemies, directly or through the observers of
 /// a trigger it fires (projectile hits, Chain Lightning, radioactive
@@ -23,10 +23,14 @@ pub struct EnemyDamageSystems;
 /// `armor` is a flat reduction per hit, but at least 1 point always gets
 /// through. Sources that ignore armor pass `None`. `kind` is the enemy's
 /// `EnemyName`, copied into the record.
+///
+/// A hit that removes health sets `last_damaged_by` to `source`. A hit on an
+/// enemy already at 0 HP removes none, so the killing blow keeps the kill.
 pub fn damage_enemy(
     target: Entity,
     kind: Option<&'static str>,
     health: &mut Health,
+    last_damaged_by: &mut LastDamagedBy,
     armor: Option<f32>,
     raw: f32,
     source: DamageSource,
@@ -38,6 +42,9 @@ pub fn damage_enemy(
     };
     let dealt = effective.min(health.current).max(0.0);
     health.current -= effective;
+    if dealt > 0.0 {
+        last_damaged_by.0 = Some(source);
+    }
 
     let record = DamageDealt {
         source,
@@ -55,36 +62,51 @@ pub fn damage_enemy(
 mod tests {
     use super::*;
     use crate::terrain::components::Terrain;
+    use crate::tower::components::TowerId;
     use bevy::ecs::system::RunSystemOnce;
 
     const SOURCE: DamageSource = DamageSource::Terrain(Terrain::Radioactive);
+
+    /// The source of the enemy's hit before the one under test.
+    const EARLIER: DamageSource = DamageSource::Tower(TowerId {
+        kind: "ScrapGun",
+        serial: 1,
+        cell: IVec2::ZERO,
+    });
 
     /// What one `damage_enemy` call did to an enemy.
     struct Outcome {
         returned: DamageDealt,
         written: Vec<DamageDealt>,
         health_after: f32,
+        last_damaged_by: Option<DamageSource>,
     }
 
-    /// Call `damage_enemy` once on an enemy at `current` HP.
+    /// Call `damage_enemy` once on an enemy at `current` HP, last damaged
+    /// by `EARLIER`.
     fn hit(current: f32, armor: Option<f32>, raw: f32) -> Outcome {
         let mut world = World::new();
         world.init_resource::<Messages<DamageDealt>>();
         let enemy = world
-            .spawn(Health {
-                current,
-                max: 100.0,
-            })
+            .spawn((
+                Health {
+                    current,
+                    max: 100.0,
+                },
+                LastDamagedBy(Some(EARLIER)),
+            ))
             .id();
 
         let returned = world
             .run_system_once(
-                move |mut healths: Query<&mut Health>, mut records: MessageWriter<DamageDealt>| {
-                    let mut health = healths.get_mut(enemy).unwrap();
+                move |mut enemies: Query<(&mut Health, &mut LastDamagedBy)>,
+                      mut records: MessageWriter<DamageDealt>| {
+                    let (mut health, mut last) = enemies.get_mut(enemy).unwrap();
                     damage_enemy(
                         enemy,
                         Some("Brute"),
                         &mut health,
+                        &mut last,
                         armor,
                         raw,
                         SOURCE,
@@ -100,6 +122,7 @@ mod tests {
             returned,
             written,
             health_after: world.get::<Health>(enemy).unwrap().current,
+            last_damaged_by: world.get::<LastDamagedBy>(enemy).unwrap().0,
         }
     }
 
@@ -196,5 +219,20 @@ mod tests {
         let out = hit(-3.0, Some(5.0), 20.0);
         assert_eq!(out.returned.dealt, 0.0);
         assert_eq!(out.returned.overkill, 15.0);
+    }
+
+    #[test]
+    fn hit_that_removes_health_becomes_the_last_damage() {
+        assert_eq!(hit(100.0, None, 25.0).last_damaged_by, Some(SOURCE));
+        // Armor lets 1 point through, which still counts.
+        assert_eq!(hit(100.0, Some(50.0), 5.0).last_damaged_by, Some(SOURCE));
+        // The lethal hit counts, overkill and all.
+        assert_eq!(hit(10.0, None, 25.0).last_damaged_by, Some(SOURCE));
+    }
+
+    #[test]
+    fn hit_at_zero_hp_leaves_the_killing_blow() {
+        assert_eq!(hit(0.0, None, 8.0).last_damaged_by, Some(EARLIER));
+        assert_eq!(hit(-3.0, Some(5.0), 20.0).last_damaged_by, Some(EARLIER));
     }
 }
