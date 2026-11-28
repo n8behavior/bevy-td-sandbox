@@ -83,6 +83,7 @@ const IMAGE_SIZE: u32 = 64;
 const SUPERSAMPLES: u32 = 4;
 
 impl Shape {
+    /// Every shape, each once.
     pub const ALL: [Shape; 11] = [
         Shape::Square,
         Shape::Ring,
@@ -119,6 +120,7 @@ impl Shape {
                 (HORSESHOE_INNER..=0.5).contains(&leg)
             }
             Shape::Diamond => a.x + a.y <= 0.5,
+            // Flat sides facing ±X, and the other four facing ±60° from them.
             Shape::Hexagon => a.x <= HEXAGON_APOTHEM && a.x * 0.5 + a.y * 0.866 <= HEXAGON_APOTHEM,
             Shape::Circle => r <= 0.5,
             Shape::Arrowhead => in_polygon(p, &ARROWHEAD),
