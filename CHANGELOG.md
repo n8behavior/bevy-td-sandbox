@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.6.0
+
+- Credit every point of enemy damage to its source, with projectile hits through observers (#113)
+- Pin the session image built on main in riff.toml (#118)
+- CI: cancel in-progress runs only for pull requests, so runs on main finish (#117)
+- Add a session image with Rust and Bevy's build libraries (#110)
+- Dev mode scaffolding: a dev feature, F-key dev keys, a DEV indicator (#112)
+- Tuning data, part 1: enemy stats in RON files that reload while the game runs (#115)
+- Name the quit key only in builds that can quit (#111)
+- CI: give the Clippy and Test jobs their own Rust cache keys (#107)
+- Bring GAMEPLAY.md up to date with the code (#108)
+- Keep an enemy's own color when a hit lands during its damage flash (#109)
+- Set up riff (#85)
+- End a Classic run with a win screen after the last wave
+- Remove the Raider enemy until it can be made real (see #82)
+- Make `just release` publish step robust to API errors and stale deploys
+
+
 ## v0.5.0
 
 - Update CLAUDE.md API reference for Bevy 0.20
