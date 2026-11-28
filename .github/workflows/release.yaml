@@ -89,16 +89,153 @@ jobs:
           tag: ${{ needs.get-version.outputs.version }}
           overwrite: true
 
+  build-desktop:
+    needs: get-version
+    # Each platform builds on its own OS, with no cross-compiling. The
+    # default fail-fast stays: upload-to-itch needs every build, so a
+    # release goes out on all channels or on none.
+    strategy:
+      matrix:
+        include:
+          # The oldest Ubuntu runner, because the binary needs a glibc at
+          # least as new as the one it was built on. GitHub retires
+          # ubuntu-22.04 on 2027-04-17: move to ubuntu-24.04 then.
+          - platform: linux
+            os: ubuntu-22.04
+            targets: [x86_64-unknown-linux-gnu]
+          - platform: windows
+            os: windows-latest
+            targets: [x86_64-pc-windows-msvc]
+          # An Apple Silicon runner builds both targets for one universal binary.
+          - platform: mac
+            os: macos-latest
+            targets: [aarch64-apple-darwin, x86_64-apple-darwin]
+    runs-on: ${{ matrix.os }}
+    env:
+      version: ${{ needs.get-version.outputs.version }}
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ join(matrix.targets, ',') }}
+
+      - name: Install build dependencies
+        if: ${{ matrix.platform == 'linux' }}
+        run: sudo apt-get update; sudo apt-get install --no-install-recommends libasound2-dev libudev-dev libwayland-dev
+
+      # Plain cargo, with the flags of [package.metadata.bevy_cli.release]
+      - name: Build
+        run: |
+          for target in ${{ join(matrix.targets, ' ') }}; do
+            cargo build --locked --release --no-default-features --target "$target"
+          done
+
+      - name: Package for Linux
+        if: ${{ matrix.platform == 'linux' }}
+        run: |
+          cd 'target/x86_64-unknown-linux-gnu/release'
+          zip '../../../linux.zip' '${{ env.cargo_build_binary_name }}'
+
+      - name: Package for Windows
+        if: ${{ matrix.platform == 'windows' }}
+        shell: pwsh
+        run: Compress-Archive -Path 'target/x86_64-pc-windows-msvc/release/${{ env.cargo_build_binary_name }}.exe' -DestinationPath windows.zip
+
+      # The ad-hoc signature lets the arm64 code run. It is not a Developer ID
+      # signature, so Gatekeeper still blocks the first launch (see README).
+      - name: Package for Mac
+        if: ${{ matrix.platform == 'mac' }}
+        run: |
+          app='Scrap Defence.app'
+          mkdir -p "$app/Contents/MacOS"
+          lipo -create -output "$app/Contents/MacOS/${{ env.cargo_build_binary_name }}" \
+            'target/aarch64-apple-darwin/release/${{ env.cargo_build_binary_name }}' \
+            'target/x86_64-apple-darwin/release/${{ env.cargo_build_binary_name }}'
+          cp deploy/mac/Info.plist "$app/Contents/Info.plist"
+          plutil -replace CFBundleShortVersionString -string "${version#v}" "$app/Contents/Info.plist"
+          codesign --force --sign - "$app"
+          ditto -c -k --keepParent "$app" mac.zip
+
+      - name: Upload package to workflow artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: package-${{ matrix.platform }}
+          path: ${{ matrix.platform }}.zip
+          retention-days: 1
+
+      - name: Upload package to GitHub release
+        if: ${{ github.event_name == 'release' }}
+        uses: svenstaro/upload-release-action@v2
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          file: ${{ matrix.platform }}.zip
+          asset_name: ${{ env.cargo_build_binary_name }}-${{ matrix.platform }}.zip
+          release_name: ${{ needs.get-version.outputs.version }}
+          tag: ${{ needs.get-version.outputs.version }}
+          overwrite: true
+
+  check-packages:
+    needs: [get-version, build-desktop]
+    runs-on: ubuntu-latest
+    env:
+      version: ${{ needs.get-version.outputs.version }}
+
+    steps:
+      - name: Download desktop packages
+        uses: actions/download-artifact@v8
+        with:
+          pattern: package-*
+          path: packages
+
+      - name: Check binaries and bundle
+        working-directory: packages
+        run: |
+          # expect FILE TEXT...: fails unless `file` describes FILE with each TEXT
+          expect() {
+            local description
+            description="$(file --brief "$1")"
+            echo "$1: $description"
+            for text in "${@:2}"; do
+              if [[ "$description" != *"$text"* ]]; then
+                echo "::error::$1 is not $text"
+                return 1
+              fi
+            done
+          }
+          unzip -q package-windows/windows.zip -d windows
+          unzip -q package-linux/linux.zip -d linux
+          unzip -q package-mac/mac.zip -d mac
+          expect 'windows/${{ env.cargo_build_binary_name }}.exe' 'PE32+ executable' '(GUI)' 'x86-64'
+          expect 'linux/${{ env.cargo_build_binary_name }}' 'ELF 64-bit' 'executable' 'x86-64'
+          test -x 'linux/${{ env.cargo_build_binary_name }}'
+          contents='mac/Scrap Defence.app/Contents'
+          expect "$contents/MacOS/${{ env.cargo_build_binary_name }}" 'Mach-O universal binary with 2 architectures' 'x86_64' 'arm64'
+          python3 -c '
+          import plistlib, sys
+          plist = plistlib.load(open(sys.argv[1], "rb"))
+          print("Info.plist:", plist)
+          assert plist["CFBundleShortVersionString"] == sys.argv[2], "wrong version"
+          ' "$contents/Info.plist" "${version#v}"
+
   upload-to-itch:
-    needs: [get-version, build-web]
+    needs: [get-version, build-web, build-desktop, check-packages]
     runs-on: ubuntu-latest
     if: ${{ github.event_name == 'release' || inputs.upload_to_itch == true }}
 
     steps:
-      - name: Download web package
+      - name: Download packages
         uses: actions/download-artifact@v8
         with:
-          name: package-web
+          pattern: package-*
           path: tmp
 
       - name: Install butler
@@ -112,8 +249,10 @@ jobs:
         env:
           BUTLER_API_KEY: ${{ secrets.ITCHIO_API_KEY }}
         run: |
-          ./butler push \
-            --fix-permissions \
-            --userversion='${{ needs.get-version.outputs.version }}' \
-            tmp/web.zip \
-            '${{ env.itch_page }}':web
+          for platform in web windows mac linux; do
+            ./butler push \
+              --fix-permissions \
+              --userversion='${{ needs.get-version.outputs.version }}' \
+              "tmp/package-$platform/$platform.zip" \
+              '${{ env.itch_page }}':"$platform"
+          done

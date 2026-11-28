@@ -4,7 +4,30 @@
 
 A post-apocalyptic tower defense game built with Rust and Bevy.
 
-**[Play in your browser on itch.io](https://n8behavior.itch.io/bevy-td-sandbox)** | **[Gameplay Guide](GAMEPLAY.md)**
+**[Play in your browser on itch.io](https://n8behavior.itch.io/bevy-td-sandbox)** | **[Download for Windows, Mac or Linux](https://n8behavior.itch.io/bevy-td-sandbox)** | **[Gameplay Guide](GAMEPLAY.md)**
+
+## Desktop downloads
+
+Each release has a zip for Windows, Mac and Linux, on
+[itch.io](https://n8behavior.itch.io/bevy-td-sandbox) and on the
+[latest GitHub release](https://github.com/n8behavior/bevy-td-sandbox/releases/latest)
+(`bevy-td-sandbox-<platform>.zip`). Unzip it and start the game:
+
+- **Windows:** `bevy-td-sandbox.exe`. The build is unsigned, so
+  SmartScreen may say "Windows protected your PC". Click "More info",
+  then "Run anyway".
+- **Mac:** `Scrap Defence.app`, for Apple Silicon and Intel Macs. The
+  build is not signed with a Developer ID or notarized, so macOS blocks
+  the first launch:
+  - macOS 15 and later: open the app once, and click Done on the
+    warning. Then open System Settings → Privacy & Security, scroll to
+    Security, click "Open Anyway" next to "Scrap Defence", and confirm
+    with your password.
+  - Older macOS: Control-click the app, choose Open, then click Open.
+
+  macOS remembers the choice, so later launches start at once.
+- **Linux (x86-64):** `bevy-td-sandbox`. It needs the ALSA, udev and
+  Wayland or X11 libraries, which desktop distributions already have.
 
 ## Prerequisites
 
@@ -176,11 +199,31 @@ Run `just ci` locally before pushing to catch issues early.
 ### Release pipeline
 
 `.github/workflows/release.yaml` triggers when a GitHub release is
-published, or on manual dispatch (`workflow_dispatch`). It builds a WASM
-web bundle via `bevy build --release web` and keeps it as a workflow
-artifact. For a published release it also uploads the bundle to that
-release and always pushes it to itch.io. A manual run pushes to itch.io
-only when its `upload_to_itch` input is checked (the default).
+published, or on manual dispatch (`workflow_dispatch`). It builds four
+platforms and keeps each zip as a workflow artifact (`package-<platform>`):
+
+- **build-web**: a WASM web bundle via `bevy build --release web`.
+- **build-desktop**: one native build per platform, each on its own
+  runner, with `cargo build --locked --release --no-default-features`.
+  Linux builds on `ubuntu-22.04` (an older glibc runs on more distros),
+  Windows on `windows-latest`, and Mac on `macos-latest`: both Mac
+  targets are joined into one universal `Scrap Defence.app` (Apple
+  Silicon and Intel) with an ad-hoc signature.
+- **check-packages**: unzips the desktop zips, checks the format of each
+  binary with `file`, and checks the version in the Mac `Info.plist`.
+- **upload-to-itch**: pushes each zip to its own itch.io channel: `web`,
+  `windows`, `mac` and `linux`.
+
+For a published release, each build job also uploads its zip to that
+release (`bevy-td-sandbox-<platform>.zip`), and upload-to-itch always
+runs. A manual run pushes to itch.io only when its `upload_to_itch` input
+is checked (the default). upload-to-itch needs every build and the check,
+so a release goes out on all four channels or on none.
+
+The Mac bundle's `Info.plist` is the template in `deploy/mac/`; the
+workflow fills in the version. A Windows release build opens no console
+window (`windows_subsystem` in `src/main.rs`); a dev build keeps it for
+logs.
 
 ### Session image
 
