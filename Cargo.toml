@@ -3,6 +3,13 @@ name = "bevy-td-sandbox"
 version = "0.6.0"
 edition = "2024"
 
+# src/main.rs has no tests: skip its empty unit-test binary, which links all
+# of Bevy on each `cargo test`. The binary itself still builds.
+[[bin]]
+name = "bevy-td-sandbox"
+path = "src/main.rs"
+test = false
+
 [dependencies]
 bevy = { version = "0.20", default-features = false, features = ["2d", "ui", "bevy_audio", "wav"] }
 bevy_northstar = "0.8"
