@@ -2913,6 +2913,9 @@ fn endless_spawn_app() -> App {
         spawn_timer: Timer::from_seconds(1.5, TimerMode::Repeating),
         enemies_spawned: 0,
     });
+    // The spawn system needs it. `FixedUpdate` runs only once enough real
+    // time has passed, so without it a slow machine panics the tests.
+    app.init_resource::<EnemyRegistry>();
 
     // The system needs a registry whenever a fixed tick runs, which a slow
     // update allows.
