@@ -3,6 +3,7 @@
 use bevy::prelude::*;
 use serde::Deserialize;
 
+use crate::common::shapes::Shape;
 use crate::enemy::components::*;
 use crate::tuning::{Tuned, TuningData, embedded_tuning, require_positive};
 
@@ -44,6 +45,7 @@ fn register(mut registry: ResMut<EnemyRegistry>) {
         name: "Runner",
         color: RUNNER_COLOR,
         ui_color: RUNNER_UI_COLOR,
+        shape: Shape::Arrowhead,
         spawn_fn: |cmds| {
             cmds.insert((
                 Runner,

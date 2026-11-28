@@ -122,6 +122,7 @@ pub fn handle_tower_selection(
             blueprint.color.with_alpha(0.5),
             Vec2::splat(TILE_SIZE - 2.0),
         ),
+        blueprint.shape,
         Transform::from_translation(Vec3::new(0.0, 0.0, 2.0)),
     ));
     (blueprint.spawn_fn)(&mut entity_cmds);
@@ -350,7 +351,9 @@ pub fn confirm_tower_placement(
         GridCell { coord: grid_pos },
         id,
         TowerCost(blueprint.cost),
+        // A new Sprite has no image: insert the shape again with it.
         Sprite::from_color(blueprint.color, Vec2::splat(TILE_SIZE - 2.0)),
+        blueprint.shape,
         Transform::from_translation(snap_pos.extend(0.5)).with_scale(Vec3::ZERO),
         SpawnAnimation {
             timer: Timer::from_seconds(0.2, TimerMode::Once),
@@ -371,6 +374,7 @@ pub fn confirm_tower_placement(
             blueprint.color.with_alpha(0.5),
             Vec2::splat(TILE_SIZE - 2.0),
         ),
+        blueprint.shape,
         Transform::from_translation(Vec3::new(0.0, 0.0, 2.0)),
     ));
     (blueprint.spawn_fn)(&mut new_cmds);

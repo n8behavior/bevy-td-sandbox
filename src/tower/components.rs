@@ -3,6 +3,7 @@ use std::fmt;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 
+use crate::common::shapes::Shape;
 use crate::projectile::components::AoEPayload;
 
 // ---------------------------------------------------------------------------
@@ -357,6 +358,9 @@ pub struct TowerBlueprint {
     pub cost: u32,
     pub color: Color,
     pub ui_color: Color,
+    /// Silhouette on the field and in the build palette. No two tower or
+    /// enemy types share one.
+    pub shape: Shape,
     pub key: KeyCode,
     pub special_label: &'static str,
     /// Called on the EntityCommands of a freshly spawned tower entity to insert

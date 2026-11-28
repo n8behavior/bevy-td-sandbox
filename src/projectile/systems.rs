@@ -83,6 +83,11 @@ pub fn projectile_movement(
             commands.entity(entity).despawn();
             continue;
         };
+        // Face the flight, so a long shot (the Railgun's) flies lengthwise.
+        let heading = (target_tf.translation - proj_tf.translation).truncate();
+        if heading != Vec2::ZERO {
+            proj_tf.rotation = Quat::from_rotation_z(heading.to_angle());
+        }
         proj_tf.translation = move_toward(
             proj_tf.translation,
             target_tf.translation,

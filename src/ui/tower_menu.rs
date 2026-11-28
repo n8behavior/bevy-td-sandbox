@@ -1,3 +1,4 @@
+use crate::common::shapes::{Shape, ShapeImages};
 use crate::enemy::components::{Enemy, EnemyRegistry};
 use crate::pile::resources::PileScrap;
 use crate::pile::spending::Spending;
@@ -15,6 +16,9 @@ const STAT_COLOR: Color = Color::srgb(0.6, 0.6, 0.55);
 /// The red of a cost that a purchase can't pay now, in the palette and the
 /// upgrade panel.
 pub const UNAFFORDABLE_COLOR: Color = Color::srgb(0.9, 0.3, 0.3);
+
+/// Side of a type's shape icon, in the palette and the wave preview.
+const ICON_PX: f32 = 12.0;
 
 /// Index into the tower palette, stored on each tower-selection button.
 #[derive(Component)]
@@ -69,10 +73,34 @@ pub fn panel_node(anchor: PanelAnchor) -> (Node, BackgroundColor, DespawnOnExit<
     )
 }
 
+/// A type's shape as a UI icon, tinted with its `ui_color`, so the palette
+/// and the wave preview are the legend of the shapes on the field.
+fn shape_icon(images: &ShapeImages, shape: Shape, color: Color) -> impl Bundle {
+    (
+        ImageNode::new(images.get(shape)).with_color(color),
+        Node {
+            width: Val::Px(ICON_PX),
+            height: Val::Px(ICON_PX),
+            ..default()
+        },
+    )
+}
+
+/// A panel row: a shape icon, then its text.
+fn icon_row() -> Node {
+    Node {
+        flex_direction: FlexDirection::Row,
+        align_items: AlignItems::Center,
+        column_gap: Val::Px(6.0),
+        ..default()
+    }
+}
+
 pub fn setup_tower_palette(
     mut commands: Commands,
     registry: Res<TowerRegistry>,
     game_mode: Res<GameMode>,
+    shapes: Res<ShapeImages>,
 ) {
     commands
         .spawn((panel_node(PanelAnchor::BottomLeft), HudPanel))
@@ -102,12 +130,12 @@ pub fn setup_tower_palette(
                                 Val::Px(2.0),
                                 Val::Px(2.0),
                             ),
-                            flex_direction: FlexDirection::Column,
-                            ..default()
+                            ..icon_row()
                         },
                         TowerPaletteIndex(i),
                     ))
                     .with_children(|btn| {
+                        btn.spawn(shape_icon(&shapes, blueprint.shape, blueprint.ui_color));
                         let font = TextFont {
                             font_size: FontSize::Px(14.0),
                             ..default()
@@ -246,6 +274,7 @@ pub fn update_wave_preview(
     hud_state: Res<HudState>,
     enemies: Query<(), With<Enemy>>,
     registry: Res<EnemyRegistry>,
+    shapes: Res<ShapeImages>,
     mut panel_query: Query<(Entity, &mut Visibility), With<WavePreviewPanel>>,
 ) {
     let Ok((panel_entity, mut vis)) = panel_query.single_mut() else {
@@ -338,20 +367,27 @@ pub fn update_wave_preview(
 
         for we in &wave.enemies {
             // Look up presentation metadata from the registry; fall back
-            // to a neutral label if a blueprint isn't registered yet.
-            let (color, label) = match registry.lookup(we.enemy_blueprint) {
+            // to a neutral label, with no icon, if a blueprint isn't
+            // registered yet.
+            let blueprint = registry.lookup(we.enemy_blueprint);
+            let (color, label) = match blueprint {
                 Some(bp) => (bp.ui_color, bp.name),
                 None => (STAT_COLOR, we.enemy_blueprint),
             };
 
-            parent.spawn((
-                Text::new(format!(" {:>2}x {label}", we.count)),
-                TextColor(color),
-                TextFont {
-                    font_size: FontSize::Px(13.0),
-                    ..default()
-                },
-            ));
+            parent.spawn(icon_row()).with_children(|row| {
+                if let Some(bp) = blueprint {
+                    row.spawn(shape_icon(&shapes, bp.shape, color));
+                }
+                row.spawn((
+                    Text::new(format!("{:>2}x {label}", we.count)),
+                    TextColor(color),
+                    TextFont {
+                        font_size: FontSize::Px(13.0),
+                        ..default()
+                    },
+                ));
+            });
         }
 
         parent.spawn((

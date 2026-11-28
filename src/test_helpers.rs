@@ -12,6 +12,7 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use crate::common::constants::{CHUNK_SIZE, GridConfig};
+use crate::common::shapes::{Shape, ShapeImages, ShapesPlugin};
 use crate::enemy::boss::BossPlugin;
 use crate::enemy::brute::BrutePlugin;
 use crate::enemy::components::{
@@ -26,9 +27,18 @@ use crate::pile::systems::{compute_pile_cells, pile_radius};
 use crate::records::RecordsPlugin;
 use crate::states::{GameMode, GameState, PlayPhase};
 use crate::stats::resources::RunStats;
+use crate::tower::chain_lightning::ChainLightningPlugin;
 use crate::tower::components::{
-    Damage, ProjectileVisuals, Range, SlowOnHit, TargetingMode, Tower, TowerId, TowerState, Turret,
+    Damage, ProjectileVisuals, Range, SlowOnHit, TargetingMode, Tower, TowerId, TowerRegistry,
+    TowerState, Turret,
 };
+use crate::tower::explosive::ExplosivePlugin;
+use crate::tower::mortar::MortarPlugin;
+use crate::tower::railgun::RailgunPlugin;
+use crate::tower::scrap_gun::ScrapGunPlugin;
+use crate::tower::scrap_magnet::ScrapMagnetPlugin;
+use crate::tower::tar_pit::TarPitPlugin;
+use crate::tower::upgrade::PanelSections;
 use crate::tuning::{TuningData, TuningFile};
 use crate::wave::resources::WaveManager;
 
@@ -111,6 +121,73 @@ pub fn enemy_app() -> App {
     spawn_test_grid(&mut app, CHUNK_SIZE, CHUNK_SIZE);
     app.update(); // Startup: each type registers its blueprint.
     app
+}
+
+/// Adds [`ShapesPlugin`], so an inserted `Shape` sets its entity's sprite
+/// image, and the asset support it needs if the app has none.
+pub fn add_shapes(app: &mut App) {
+    if !app.is_plugin_added::<bevy::asset::AssetPlugin>() {
+        app.add_plugins(bevy::asset::AssetPlugin {
+            watch_for_changes_override: Some(false),
+            ..default()
+        });
+    }
+    app.init_asset::<Image>().add_plugins(ShapesPlugin);
+}
+
+/// The image that `shape` shows. Needs [`add_shapes`].
+pub fn shape_image(app: &App, shape: Shape) -> Handle<Image> {
+    app.world().resource::<ShapeImages>().get(shape)
+}
+
+/// The image of `entity`'s sprite.
+pub fn sprite_image(app: &App, entity: Entity) -> Handle<Image> {
+    app.world()
+        .get::<Sprite>(entity)
+        .expect("entity has a Sprite")
+        .image
+        .clone()
+}
+
+/// Headless app with the seven tower types registered, for tests of the
+/// tower registry. Built on [`test_app_with_assets`].
+pub fn tower_registry_app() -> App {
+    let mut app = test_app_with_assets();
+    app.init_asset::<Pitch>() // Fire sounds.
+        .init_resource::<TowerRegistry>()
+        .init_resource::<PanelSections>()
+        .add_plugins((
+            ScrapGunPlugin,
+            TarPitPlugin,
+            ExplosivePlugin,
+            RailgunPlugin,
+            ScrapMagnetPlugin,
+            ChainLightningPlugin,
+            MortarPlugin,
+        ));
+    app.update(); // Startup: each type registers its blueprint.
+    app
+}
+
+/// Spawns an entity with the components of the tower blueprint `name`, as
+/// placement does, without the placement scaffolding. Needs
+/// [`tower_registry_app`].
+pub fn spawn_tower_blueprint(app: &mut App, name: &'static str) -> Entity {
+    app.world_mut()
+        .run_system_once_with(
+            |In(name): In<&'static str>, mut commands: Commands, registry: Res<TowerRegistry>| {
+                let blueprint = registry
+                    .blueprints
+                    .iter()
+                    .find(|b| b.name == name)
+                    .expect("blueprint is registered");
+                let mut tower = commands.spawn_empty();
+                (blueprint.spawn_fn)(&mut tower);
+                tower.id()
+            },
+            name,
+        )
+        .expect("spawn system runs")
 }
 
 /// Spawns one enemy from the blueprint `name` at `wave`, as a wave does,

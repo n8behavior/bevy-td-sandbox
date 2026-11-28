@@ -4,6 +4,7 @@ use bevy::audio::Volume;
 use bevy::prelude::*;
 
 use crate::common::constants::{MAGNET_AURA_COLOR, TOWER_HP_COST_MULT};
+use crate::common::shapes::Shape;
 use crate::tower::components::*;
 use crate::tower::events::TowerFired;
 use crate::tower::upgrade::{Magnet, Primary, UpgradeTrack};
@@ -52,6 +53,7 @@ fn register(mut registry: ResMut<TowerRegistry>) {
         cost: 125,
         color: Color::srgb(0.9, 0.3, 0.1),
         ui_color: Color::srgb(1.0, 0.5, 0.2),
+        shape: Shape::Plus,
         key: KeyCode::Digit3,
         special_label: "AOE",
         spawn_fn: |cmds| {
@@ -79,7 +81,8 @@ fn register(mut registry: ResMut<TowerRegistry>) {
                 ProjectileVisuals {
                     speed: 200.0,
                     color: Color::srgb(1.0, 1.0, 0.6),
-                    size: Vec2::splat(6.0),
+                    // Larger than the ScrapGun's 6 px shot.
+                    size: Vec2::splat(9.0),
                     trail_color: Color::srgb(0.9, 0.4, 0.1),
                     trail_interval: 0.03,
                     particle_size: 4.0,
@@ -108,4 +111,19 @@ fn register(mut registry: ResMut<TowerRegistry>) {
             ));
         },
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::test_helpers::{spawn_tower_blueprint, tower_registry_app};
+    use crate::tower::components::ProjectileVisuals;
+
+    #[test]
+    fn shot_is_larger_than_the_scrap_guns() {
+        let mut app = tower_registry_app();
+        let explosive = spawn_tower_blueprint(&mut app, "Explosive");
+        let scrap_gun = spawn_tower_blueprint(&mut app, "ScrapGun");
+        let size = |tower| app.world().get::<ProjectileVisuals>(tower).unwrap().size;
+        assert!(size(explosive).min_element() > size(scrap_gun).max_element());
+    }
 }

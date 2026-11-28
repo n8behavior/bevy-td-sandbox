@@ -3,6 +3,7 @@ pub mod systems;
 use bevy::prelude::*;
 
 use crate::common::constants::{MAGNET_AURA_COLOR, SCRAP_MAGNET_RANGE, TOWER_HP_COST_MULT};
+use crate::common::shapes::Shape;
 use crate::states::{GameState, PlayPhase};
 use crate::tower::components::*;
 use crate::tower::upgrade::{Primary, UpgradeTrack};
@@ -31,6 +32,7 @@ fn register(mut registry: ResMut<TowerRegistry>) {
         cost: 100,
         color: Color::srgb(0.2, 0.5, 0.8),
         ui_color: Color::srgb(0.4, 0.7, 1.0),
+        shape: Shape::Horseshoe,
         key: KeyCode::Digit5,
         special_label: "PULL",
         spawn_fn: |cmds| {
