@@ -3,6 +3,8 @@ use std::fmt;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 
+use crate::projectile::components::AoEPayload;
+
 // ---------------------------------------------------------------------------
 // Base tower marker
 // ---------------------------------------------------------------------------
@@ -168,7 +170,8 @@ pub struct TowerHealth {
 
 impl TowerHealth {
     /// Effectiveness multiplier based on HP thresholds.
-    /// >50% → 1.0, 25–50% → 0.75, <25% → 0.5, 0% → 0.0
+    /// Above 50% → 1.0, above 25% up to 50% → 0.75, above 0 up to 25% → 0.5,
+    /// 0 → 0.0
     pub fn effectiveness(&self) -> f32 {
         let frac = self.fraction();
         if frac > 0.5 {
@@ -203,6 +206,17 @@ pub struct SlowOnHit {
 pub struct AoEOnHit {
     pub radius: f32,
     pub damage: f32,
+}
+
+impl AoEOnHit {
+    /// The blast of one shot from a tower at `effectiveness`: the full
+    /// radius, and the damage scaled like the shot's direct damage.
+    pub fn payload(&self, effectiveness: f32) -> AoEPayload {
+        AoEPayload {
+            radius: self.radius,
+            damage: self.damage * effectiveness,
+        }
+    }
 }
 
 /// Marker for the visual aura ring sprites (children of an aura tower).

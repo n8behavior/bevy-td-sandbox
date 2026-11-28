@@ -130,13 +130,13 @@ Enemies can wreck your towers. Every tower except the Tar Pit has hit points: **
 
 **Brutes** hit the nearest tower within 30 units for **20 damage every 1.5s**.
 
-A damaged tower works less well — its shots hit for less, it fires slower, and its slow is weaker:
+A damaged tower works less well — its shots hit for less (the blast of an AOE shot too), it fires slower, and its slow is weaker:
 
 | Tower HP | Strength |
 |----------|----------|
 | Above 50% | Full |
-| 25% to 50% | 0.75x |
-| Below 25% | 0.5x |
+| Above 25%, up to 50% | 0.75x |
+| Up to 25% | 0.5x |
 | 0 | Rubble — stops working |
 
 The sprite darkens as the tower degrades. At 0 HP the tower turns into grey **rubble**: it stops firing, slowing, and collecting scrap, but it still blocks enemy paths. Rubble can't be upgraded until it's repaired.
@@ -266,7 +266,7 @@ Press **Space** to return to the main menu.
 
 The game provides audio and visual cues for key events:
 
-**Sound Effects** — Each tower that fires (Scrap Gun, Explosive, Railgun, Chain Lightning, Mortar) has a distinct firing sound; the aura towers (Tar Pit, Magnet) are silent. Enemy deaths, scrap drops, and scrap collection all have audio cues, and so do Brute attacks on towers, destroyed towers, and repairs. Boss spawns are announced with a low rumble, waves start with an alert tone, and a Classic run ends with a defeat sting or a victory sound.
+**Sound Effects** — Each tower that fires (Scrap Gun, Explosive, Railgun, Chain Lightning, Mortar) has a distinct firing sound; the aura towers (Tar Pit, Magnet) are silent. Enemy deaths, scrap drops, and scrap collection all have audio cues, and so do Brute attacks on towers, destroyed towers, and repairs. In Classic only, boss spawns are announced with a low rumble. Waves start with an alert tone, and a Classic run ends with a defeat sting or a victory sound.
 
 **Screen Shake** — Every blast hit (Explosive, Mortar) causes a brief camera shake. Boss deaths trigger a stronger, longer shake.
 

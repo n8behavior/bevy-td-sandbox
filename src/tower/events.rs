@@ -28,6 +28,9 @@ pub struct TowerWantsToFire {
     pub target: Entity,
     /// Final damage for the shot (already scaled by tower effectiveness).
     pub damage: f32,
+    /// The tower's effectiveness when it fired. Observers scale the rest of
+    /// the shot by it, such as the AoE damage (`AoEOnHit::payload`).
+    pub effectiveness: f32,
 }
 
 /// Targeted at a tower entity that just transitioned into `TowerState::Rubble`.

@@ -39,10 +39,13 @@ use bevy_td_sandbox::tower::chain_lightning::components::{ChainCooldown, ChainLi
 use bevy_td_sandbox::tower::chain_lightning::systems::chain_lightning_fire;
 use bevy_td_sandbox::tower::components::*;
 use bevy_td_sandbox::tower::events::TowerWantsToFire;
+use bevy_td_sandbox::tower::explosive::ExplosivePlugin;
+use bevy_td_sandbox::tower::mortar::MortarPlugin;
 use bevy_td_sandbox::tower::placement::{
     SelectedTower, confirm_tower_placement, reset_tower_serials,
 };
-use bevy_td_sandbox::tower::systems::{default_fire_observer, slow_aura};
+use bevy_td_sandbox::tower::systems::{default_fire_observer, slow_aura, turret_state_machine};
+use bevy_td_sandbox::tower::upgrade::PanelSections;
 use bevy_td_sandbox::ui::hud::*;
 use bevy_td_sandbox::ui::tower_menu::{TowerPaletteIndex, highlight_selected_tower};
 use bevy_td_sandbox::wave::resources::{WaveConfig, WaveManager};
@@ -869,8 +872,6 @@ fn find_best_target_closest_mode() {
     // We test find_best_target indirectly: spawn a tower with turret in Idle,
     // and enemies at different distances. After update, tower should acquire
     // closest enemy.
-    use bevy_td_sandbox::tower::systems::turret_state_machine;
-
     insert_pile(&mut app, 200);
 
     // Tower at origin.
@@ -2642,12 +2643,14 @@ fn firing_app() -> App {
     app
 }
 
-/// Make `tower` fire at `target`, and spawn the projectile.
+/// Make `tower` fire at `target` at full effectiveness, and spawn the
+/// projectile.
 fn fire(app: &mut App, tower: Entity, target: Entity, damage: f32) {
     app.world_mut().trigger(TowerWantsToFire {
         entity: tower,
         target,
         damage,
+        effectiveness: 1.0,
     });
     app.world_mut().flush();
 }
@@ -2867,6 +2870,95 @@ fn projectile_names_its_tower_after_the_tower_is_sold() {
     assert_eq!(records.len(), 1, "the projectile should land");
     assert_eq!(records[0].source, DamageSource::Tower(id));
     assert_close(hp(&app, enemy), 90.0, "the hit still deals its damage");
+}
+
+// ---------------------------------------------------------------------------
+// A damaged tower's blast is weakened like its direct hit
+// ---------------------------------------------------------------------------
+
+/// Spawn the `name` blueprint (Explosive or Mortar) at the origin with
+/// `hp_fraction` of its HP, let `turret_state_machine` fire it once at an
+/// enemy in range, and check that the projectile's direct damage and AoE
+/// damage are both scaled by `effectiveness`, and its radius is not.
+fn assert_blast_scaled(name: &'static str, hp_fraction: f32, effectiveness: f32) {
+    let mut app = test_app_with_assets();
+    app.init_asset::<Pitch>();
+    insert_pile(&mut app, 0);
+    app.init_resource::<TowerRegistry>();
+    app.init_resource::<PanelSections>();
+    app.add_plugins((ExplosivePlugin, MortarPlugin));
+    app.add_observer(default_fire_observer);
+    app.add_systems(Update, turret_state_machine);
+    // Startup registers the blueprints.
+    app.update();
+
+    let spawn_fn = app
+        .world()
+        .resource::<TowerRegistry>()
+        .blueprints
+        .iter()
+        .find(|b| b.name == name)
+        .expect("blueprint registered")
+        .spawn_fn;
+    let id = TowerId {
+        kind: name,
+        serial: 1,
+        cell: IVec2::ZERO,
+    };
+    let mut commands = app.world_mut().commands();
+    let mut tower = commands.spawn((Tower, TowerState::Active, id, Transform::default()));
+    spawn_fn(&mut tower);
+    let tower = tower.id();
+    app.world_mut().flush();
+
+    let mut health = app.world_mut().get_mut::<TowerHealth>(tower).unwrap();
+    health.current = health.max * hp_fraction;
+    // In range, and straight ahead of the tower, so it is already aimed.
+    EnemyBuilder::new()
+        .health(100.0, 100.0)
+        .at(Vec3::new(50.0, 0.0, 0.0))
+        .spawn(&mut app);
+
+    // Idle -> Acquiring -> Tracking -> Fire, one step per update.
+    for _ in 0..3 {
+        app.update();
+    }
+
+    let tower = app.world().entity(tower);
+    let direct = tower.get::<Turret>().unwrap().damage.0;
+    let aoe = tower.get::<AoEOnHit>().unwrap();
+    let (aoe_radius, aoe_damage) = (aoe.radius, aoe.damage);
+    let (shot, blast) = app
+        .world_mut()
+        .query::<(&Projectile, &AoEPayload)>()
+        .single(app.world())
+        .unwrap_or_else(|e| panic!("{name} should fire one shot with a blast: {e}"));
+    let what = format!("{name} at {hp_fraction} HP");
+    assert_close(
+        shot.damage,
+        direct * effectiveness,
+        &format!("{what}: direct"),
+    );
+    assert_close(
+        blast.damage,
+        aoe_damage * effectiveness,
+        &format!("{what}: blast"),
+    );
+    assert_eq!(blast.radius, aoe_radius, "{what}: the radius stays");
+}
+
+#[test]
+fn damaged_tower_fires_a_weakened_blast() {
+    for name in ["Explosive", "Mortar"] {
+        assert_blast_scaled(name, 0.4, 0.75);
+    }
+}
+
+#[test]
+fn tower_at_full_hp_fires_a_full_blast() {
+    for name in ["Explosive", "Mortar"] {
+        assert_blast_scaled(name, 1.0, 1.0);
+    }
 }
 
 // ---------------------------------------------------------------------------
