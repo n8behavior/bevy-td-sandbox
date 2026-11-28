@@ -44,6 +44,7 @@ use bevy_td_sandbox::states::{GameMode, GameState, PlayPhase};
 use bevy_td_sandbox::terrain::components::{Terrain, TerrainMap};
 use bevy_td_sandbox::terrain::systems::{apply_puddle_slow, apply_radioactive_damage};
 use bevy_td_sandbox::test_helpers::*;
+use bevy_td_sandbox::tower::TowerPlugin;
 use bevy_td_sandbox::tower::chain_lightning::components::{ChainCooldown, ChainLightning};
 use bevy_td_sandbox::tower::chain_lightning::systems::chain_lightning_fire;
 use bevy_td_sandbox::tower::components::*;
@@ -53,7 +54,7 @@ use bevy_td_sandbox::tower::mortar::MortarPlugin;
 use bevy_td_sandbox::tower::mortar::components::ReloadKind;
 use bevy_td_sandbox::tower::placement::{
     SelectedTower, SellText, confirm_tower_placement, reset_tower_serials, sell_tower,
-    sell_towers_under_pile,
+    sell_towers_under_pile, update_placing_tower,
 };
 use bevy_td_sandbox::tower::systems::{
     default_fire_observer, scrap_magnet_collect, slow_aura, turret_state_machine,
@@ -972,6 +973,107 @@ fn enemy_goal_is_never_an_impassable_pile_cell() {
         matches!(nav, Some(Nav::Passable(_))),
         "the goal must be passable, got {nav:?}"
     );
+}
+
+/// The game's plugins order the pile's growth against the placement check,
+/// so the check never reads a pile that grows later in the same frame.
+/// Bevy lists each unordered pair of systems with conflicting access.
+#[test]
+fn the_pile_grows_before_placement_reads_it() {
+    let mut app = test_app_with_assets();
+    app.add_plugins((PilePlugin, TowerPlugin));
+
+    let mut schedule = app
+        .world_mut()
+        .resource_mut::<Schedules>()
+        .remove(Update)
+        .expect("an Update schedule");
+    schedule.initialize(app.world_mut()).expect("Update builds");
+    let graph = schedule.graph();
+    let pile = graph
+        .systems_in_set(update_pile_state.into_system_set().intern())
+        .expect("update_pile_state is in Update");
+    let placement = graph
+        .systems_in_set(update_placing_tower.into_system_set().intern())
+        .expect("update_placing_tower is in Update");
+    let unordered = graph
+        .conflicting_systems()
+        .iter()
+        .filter(|(a, b, _)| {
+            (pile.contains(a) && placement.contains(b))
+                || (pile.contains(b) && placement.contains(a))
+        })
+        .count();
+    assert_eq!(
+        unordered, 0,
+        "update_pile_state and update_placing_tower must be ordered"
+    );
+}
+
+/// A click on a cell of the next ring, in the update whose pickup grows
+/// the pile over that cell. The pile grows first, so the click is refused
+/// and the enemies' goal stays passable.
+#[test]
+fn a_click_as_the_pile_grows_cannot_place_a_tower_on_it() {
+    let mut app = pile_run_app(GameMode::Endless);
+    app.init_resource::<ButtonInput<MouseButton>>();
+    app.init_resource::<SelectedTower>();
+    app.init_resource::<TowerSerials>();
+    let mut registry = TowerRegistry::default();
+    registry
+        .blueprints
+        .push(test_tower_blueprint("ScrapGun", KeyCode::Digit1));
+    app.insert_resource(registry);
+    app.add_systems(
+        Update,
+        (update_placing_tower, confirm_tower_placement)
+            .chain()
+            .run_if(in_state(GameState::Playing)),
+    );
+    spawn_test_grid(&mut app, 40, 32);
+    drop_on_pile(&mut app, RADIUS_1 - ENDLESS_STARTING_SCRAP - 1);
+    app.update();
+    let cell = test_grid_config().center().truncate().as_ivec2() + IVec2::X;
+    let cell_uvec = cell.as_uvec2().extend(0);
+    assert!(
+        !pile_cells(&app).contains(&cell_uvec),
+        "precondition: one short of the step, the cell is free"
+    );
+
+    point_cursor_at(&mut app, cell);
+    let preview = app
+        .world_mut()
+        .spawn((
+            Tower,
+            TowerState::Placing,
+            PlacementValid(true),
+            BlocksNav,
+            Transform::default(),
+            Visibility::Hidden,
+        ))
+        .with_child(RangeRing)
+        .id();
+    *app.world_mut().resource_mut::<SelectedTower>() = SelectedTower {
+        index: Some(0),
+        entity: Some(preview),
+    };
+    drop_on_pile(&mut app, 1);
+    app.world_mut()
+        .resource_mut::<ButtonInput<MouseButton>>()
+        .press(MouseButton::Left);
+    app.update();
+
+    assert!(
+        pile_cells(&app).contains(&cell_uvec),
+        "the pile grows over the cell"
+    );
+    assert_eq!(
+        app.world().get::<TowerState>(preview),
+        Some(&TowerState::Placing),
+        "the click is refused"
+    );
+    assert_eq!(wallet(&app), RADIUS_1, "nothing is paid");
+    assert_eq!(nav_at(&mut app, cell), Some(Nav::Passable(1)));
 }
 
 // ---------------------------------------------------------------------------

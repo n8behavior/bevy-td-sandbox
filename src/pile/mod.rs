@@ -34,13 +34,16 @@ impl Plugin for PilePlugin {
             Update,
             // update_pile_state runs after the scrap collected this frame,
             // and before update_pile_visuals so visuals always reflect the
-            // current pile cell set.
+            // current pile cell set. Both run before tower placement, so a
+            // click on the frame the pile grows sees the new cells and
+            // cannot place a tower on one.
             (
                 systems::update_pile_state.run_if(systems::pile_can_grow),
                 systems::update_pile_visuals,
             )
                 .chain()
                 .after(crate::tower::systems::scrap_magnet_collect)
+                .before(crate::tower::placement::update_placing_tower)
                 .run_if(in_state(GameState::Playing)),
         );
     }
