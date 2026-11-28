@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use bevy::ecs::system::RunSystemOnce;
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 use bevy_northstar::prelude::*;
@@ -16,6 +17,7 @@ use bevy_td_sandbox::endless::systems::endless_check_game_over;
 use bevy_td_sandbox::endless::systems::endless_spawn_enemies;
 use bevy_td_sandbox::enemy::EnemyPlugin;
 use bevy_td_sandbox::enemy::components::*;
+use bevy_td_sandbox::enemy::systems::enemy_escaped;
 use bevy_td_sandbox::grid::components::GridCell;
 use bevy_td_sandbox::grid::systems::grid_to_world_cfg;
 use bevy_td_sandbox::pathfinding::systems::recalculate_enemy_paths;
@@ -45,9 +47,16 @@ use bevy_td_sandbox::tower::placement::{
     SelectedTower, confirm_tower_placement, reset_tower_serials,
 };
 use bevy_td_sandbox::tower::systems::{default_fire_observer, slow_aura, turret_state_machine};
-use bevy_td_sandbox::tower::upgrade::PanelSections;
+use bevy_td_sandbox::tower::upgrade::{
+    InspectedTower, PanelSections, Primary, UpgradeApplied, UpgradeKind, UpgradeTrack,
+    apply_repair, apply_track_upgrade, register_default_panel_sections, setup_upgrade_panel,
+    update_upgrade_panel,
+};
 use bevy_td_sandbox::ui::hud::*;
-use bevy_td_sandbox::ui::tower_menu::{TowerPaletteIndex, highlight_selected_tower};
+use bevy_td_sandbox::ui::tower_menu::{
+    PaletteCost, TowerPaletteIndex, UNAFFORDABLE_COLOR, highlight_selected_tower,
+    setup_tower_palette, tint_palette_costs,
+};
 use bevy_td_sandbox::wave::resources::{WaveConfig, WaveManager};
 use bevy_td_sandbox::wave::systems::{
     check_wave_complete, generate_waves, on_wave_complete, spawn_enemies,
@@ -2332,10 +2341,13 @@ fn regression_66_diagonal_cross_chunk_mismatch() {
 // TowerId: assigned once, on placement
 // ---------------------------------------------------------------------------
 
+/// What placing a tower of a `test_tower_blueprint` costs.
+const TEST_TOWER_COST: u32 = 10;
+
 fn test_tower_blueprint(name: &'static str, key: KeyCode) -> TowerBlueprint {
     TowerBlueprint {
         name,
-        cost: 10,
+        cost: TEST_TOWER_COST,
         color: Color::WHITE,
         ui_color: Color::WHITE,
         key,
@@ -2344,12 +2356,14 @@ fn test_tower_blueprint(name: &'static str, key: KeyCode) -> TowerBlueprint {
     }
 }
 
-/// App in `Playing` that runs `confirm_tower_placement`, with a ScrapGun
-/// (index 0) and a Railgun (index 1) blueprint.
+/// App in Classic `Playing` (Building) that runs `confirm_tower_placement`,
+/// with a ScrapGun (index 0) and a Railgun (index 1) blueprint.
 fn placement_app() -> App {
     let mut app = test_app();
     insert_pile(&mut app, 10_000);
     app.init_state::<GameState>();
+    app.add_sub_state::<PlayPhase>();
+    app.init_resource::<GameMode>();
     app.init_resource::<ButtonInput<MouseButton>>();
     app.init_resource::<SelectedTower>();
     app.init_resource::<TowerSerials>();
@@ -2381,6 +2395,12 @@ fn set_game_state(app: &mut App, state: GameState) {
 /// valid preview (with its range ring child) under the cursor, then a left
 /// click. Returns the placed tower.
 fn place_tower(app: &mut App, index: usize, cell: IVec2) -> Entity {
+    try_place_tower(app, index, cell).expect("the preview should be placed")
+}
+
+/// Like [`place_tower`], but returns `None` when the placement is refused,
+/// and then despawns the preview so that the next click finds one preview.
+fn try_place_tower(app: &mut App, index: usize, cell: IVec2) -> Option<Entity> {
     let pos = grid_to_world_cfg(
         UVec3::new(cell.x as u32, cell.y as u32, 0),
         &test_grid_config(),
@@ -2408,12 +2428,12 @@ fn place_tower(app: &mut App, index: usize, cell: IVec2) -> Entity {
     mouse.release(MouseButton::Left);
     mouse.clear();
 
-    assert_eq!(
-        app.world().get::<TowerState>(preview),
-        Some(&TowerState::Active),
-        "the preview should be placed"
-    );
-    preview
+    if app.world().get::<TowerState>(preview) == Some(&TowerState::Active) {
+        Some(preview)
+    } else {
+        app.world_mut().entity_mut(preview).despawn();
+        None
+    }
 }
 
 fn tower_id(app: &App, tower: Entity) -> Option<TowerId> {
@@ -2472,6 +2492,295 @@ fn tower_ids_restart_in_a_new_run() {
 
     let tower = place_tower(&mut app, 0, IVec2::new(2, 3));
     assert_eq!(tower_id(&app, tower).map(|id| id.serial), Some(1));
+}
+
+// ---------------------------------------------------------------------------
+// Spending during a Classic wave (#103): a purchase keeps the last scrap
+// ---------------------------------------------------------------------------
+
+/// Base cost of the tower that `shop_app` inspects.
+const SHOP_TOWER_BASE_COST: u32 = 100;
+/// What repairing that tower costs while it is damaged: 30% of its base
+/// cost. The Building test checks it: the repair there empties the pile.
+const SHOP_REPAIR_COST: u32 = 30;
+
+/// A `placement_app` in `mode` and `phase`, with `scrap` in the pile, that
+/// also runs upgrades, repairs, the tower palette and the upgrade panel. It
+/// inspects a damaged tier-1 tower, and its displays are up to date.
+fn shop_app(mode: GameMode, phase: PlayPhase, scrap: u32) -> App {
+    let mut app = placement_app();
+    app.insert_resource(mode);
+    app.add_message::<UpgradeApplied<Primary>>();
+    app.init_resource::<ButtonInput<KeyCode>>();
+    app.init_resource::<InspectedTower>();
+    app.init_resource::<PanelSections>();
+    app.add_systems(
+        Update,
+        (
+            apply_track_upgrade::<Primary>,
+            apply_repair,
+            tint_palette_costs,
+            update_upgrade_panel,
+        )
+            .run_if(in_state(GameState::Playing)),
+    );
+    app.world_mut()
+        .resource_mut::<NextState<PlayPhase>>()
+        .set(phase);
+    app.update();
+
+    let world = app.world_mut();
+    world.run_system_once(setup_tower_palette).unwrap();
+    world.run_system_once(setup_upgrade_panel).unwrap();
+    world
+        .run_system_once(register_default_panel_sections)
+        .unwrap();
+    let tower = world
+        .spawn((
+            Tower,
+            TowerState::Active,
+            TowerName("ShopTower"),
+            UpgradeTrack::<Primary>::default(),
+            TowerCost(SHOP_TOWER_BASE_COST),
+            BaseCost(SHOP_TOWER_BASE_COST),
+            TowerHealth {
+                current: 1.0,
+                max: 100.0,
+            },
+            TowerColor(Color::WHITE),
+            PanelStats::default(),
+            Sprite::default(),
+        ))
+        .id();
+    world.insert_resource(InspectedTower(Some(tower)));
+    world.resource_mut::<PileScrap>().amount = scrap;
+    app.update();
+    app
+}
+
+fn pile(app: &App) -> u32 {
+    app.world().resource::<PileScrap>().amount
+}
+
+/// Press and release `key` around one update.
+fn press_key(app: &mut App, key: KeyCode) {
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(key);
+    app.update();
+    let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+    keys.release(key);
+    keys.clear();
+}
+
+/// The color of the first text that starts with `prefix`.
+fn text_color(app: &mut App, prefix: &str) -> Color {
+    let world = app.world_mut();
+    world
+        .query::<(&Text, &TextColor)>()
+        .iter(world)
+        .find(|(text, _)| text.0.starts_with(prefix))
+        .map(|(_, color)| color.0)
+        .unwrap_or_else(|| panic!("no text starts with {prefix:?}"))
+}
+
+/// The three purchases, each made in a `shop_app` the way the player
+/// makes it.
+#[derive(Clone, Copy, Debug)]
+enum Purchase {
+    Place,
+    Upgrade,
+    Repair,
+}
+
+impl Purchase {
+    const ALL: [Self; 3] = [Self::Place, Self::Upgrade, Self::Repair];
+
+    fn cost(self) -> u32 {
+        match self {
+            Self::Place => TEST_TOWER_COST,
+            Self::Upgrade => Primary::cost(0, SHOP_TOWER_BASE_COST),
+            Self::Repair => SHOP_REPAIR_COST,
+        }
+    }
+
+    /// The color of the purchase's cost: in the palette for a placement,
+    /// in the upgrade panel for an upgrade or a repair.
+    fn cost_color(self, app: &mut App) -> Color {
+        match self {
+            Self::Place => {
+                let world = app.world_mut();
+                world
+                    .query::<(&PaletteCost, &TextColor)>()
+                    .iter(world)
+                    .find(|(cost, _)| cost.0 == 0)
+                    .map(|(_, color)| color.0)
+                    .expect("the palette shows the cost of blueprint 0")
+            }
+            Self::Upgrade => text_color(app, "[U] Upgrade"),
+            Self::Repair => text_color(app, "[R] Repair"),
+        }
+    }
+
+    /// Tries the purchase. Returns whether it went through.
+    fn make(self, app: &mut App) -> bool {
+        let tower = app.world().resource::<InspectedTower>().0.unwrap();
+        match self {
+            Self::Place => try_place_tower(app, 0, IVec2::new(2, 3)).is_some(),
+            Self::Upgrade => {
+                press_key(app, KeyCode::KeyU);
+                app.world()
+                    .get::<UpgradeTrack<Primary>>(tower)
+                    .unwrap()
+                    .tier
+                    == 1
+            }
+            Self::Repair => {
+                press_key(app, KeyCode::KeyR);
+                let health = app.world().get::<TowerHealth>(tower).unwrap();
+                health.current == health.max
+            }
+        }
+    }
+}
+
+/// During a Classic wave, with exactly its cost in the pile, the purchase
+/// shows as unaffordable and is refused, and the pile keeps its scrap.
+fn assert_refused_during_classic_wave(purchase: Purchase) {
+    let mut app = shop_app(GameMode::Classic, PlayPhase::Defending, purchase.cost());
+    assert_eq!(
+        purchase.cost_color(&mut app),
+        UNAFFORDABLE_COLOR,
+        "{purchase:?}: the cost should show as unaffordable"
+    );
+    assert!(!purchase.make(&mut app), "{purchase:?} should be refused");
+    assert_eq!(pile(&app), purchase.cost(), "{purchase:?}");
+}
+
+#[test]
+fn classic_wave_refuses_a_placement_that_empties_the_pile() {
+    assert_refused_during_classic_wave(Purchase::Place);
+}
+
+#[test]
+fn classic_wave_refuses_an_upgrade_that_empties_the_pile() {
+    assert_refused_during_classic_wave(Purchase::Upgrade);
+}
+
+#[test]
+fn classic_wave_refuses_a_repair_that_empties_the_pile() {
+    assert_refused_during_classic_wave(Purchase::Repair);
+}
+
+/// During a Classic wave, a purchase may still spend all but the last
+/// scrap.
+#[test]
+fn classic_wave_allows_a_purchase_that_leaves_one_scrap() {
+    for purchase in Purchase::ALL {
+        let mut app = shop_app(GameMode::Classic, PlayPhase::Defending, purchase.cost() + 1);
+        assert_ne!(purchase.cost_color(&mut app), UNAFFORDABLE_COLOR);
+        assert!(purchase.make(&mut app), "{purchase:?} should go through");
+        assert_eq!(pile(&app), 1, "{purchase:?}");
+    }
+}
+
+/// In Building, and in Endless (always in Defending), a purchase may still
+/// spend the last scrap.
+#[test]
+fn building_and_endless_allow_a_purchase_that_empties_the_pile() {
+    for (mode, phase) in [
+        (GameMode::Classic, PlayPhase::Building),
+        (GameMode::Endless, PlayPhase::Defending),
+    ] {
+        for purchase in Purchase::ALL {
+            let mut app = shop_app(mode, phase.clone(), purchase.cost());
+            assert_ne!(
+                purchase.cost_color(&mut app),
+                UNAFFORDABLE_COLOR,
+                "{mode:?}, {phase:?}: {purchase:?}"
+            );
+            assert!(
+                purchase.make(&mut app),
+                "{mode:?}, {phase:?}: {purchase:?} should go through"
+            );
+            assert_eq!(pile(&app), 0, "{mode:?}, {phase:?}: {purchase:?}");
+        }
+    }
+}
+
+/// A cost that the pile can pay turns red when the wave starts, without
+/// any change to the pile.
+#[test]
+fn starting_a_wave_shows_a_cost_that_empties_the_pile_as_unaffordable() {
+    for purchase in Purchase::ALL {
+        let mut app = shop_app(GameMode::Classic, PlayPhase::Building, purchase.cost());
+        assert_ne!(purchase.cost_color(&mut app), UNAFFORDABLE_COLOR);
+        app.world_mut()
+            .resource_mut::<NextState<PlayPhase>>()
+            .set(PlayPhase::Defending);
+        app.update();
+        assert_eq!(
+            purchase.cost_color(&mut app),
+            UNAFFORDABLE_COLOR,
+            "{purchase:?}"
+        );
+    }
+}
+
+/// Regression #103: in Classic, spending during a wave could lose the run.
+/// The player places a tower, and the next placement would empty the pile.
+/// Then the last enemy escapes without scrap, and the wave ends. Before the
+/// fix, that placement went through, and the wave ended in a loss that no
+/// enemy caused.
+#[test]
+fn regression_103_spending_during_a_wave_does_not_lose_the_run() {
+    let mut app = shop_app(GameMode::Classic, PlayPhase::Defending, 2 * TEST_TOWER_COST);
+    let enemy = app
+        .world_mut()
+        .spawn((
+            Enemy,
+            EnemyState::Fleeing,
+            StealsScrap,
+            Transform::default(),
+        ))
+        .id();
+    app.insert_resource(WaveManager {
+        waves: generate_waves(),
+        ..test_wave_manager()
+    });
+    app.add_observer(on_wave_complete);
+    app.add_systems(
+        Update,
+        (enemy_escaped, check_wave_complete)
+            .chain()
+            .run_if(in_state(PlayPhase::Defending)),
+    );
+
+    assert!(try_place_tower(&mut app, 0, IVec2::new(2, 3)).is_some());
+    assert!(
+        try_place_tower(&mut app, 0, IVec2::new(5, 3)).is_none(),
+        "the placement that would empty the pile should be refused"
+    );
+    assert_eq!(pile(&app), TEST_TOWER_COST);
+
+    let edge = grid_to_world_cfg(UVec3::new(0, 16, 0), &test_grid_config());
+    app.world_mut()
+        .get_mut::<Transform>(enemy)
+        .unwrap()
+        .translation = edge.extend(0.0);
+    app.update();
+    app.update();
+
+    assert!(
+        app.world().get::<Enemy>(enemy).is_none(),
+        "the enemy escaped"
+    );
+    assert_eq!(game_state(&app), GameState::Playing);
+    assert_eq!(
+        *app.world().resource::<State<PlayPhase>>().get(),
+        PlayPhase::Building
+    );
+    assert_eq!(app.world().resource::<WaveManager>().current_wave, 1);
 }
 
 // ---------------------------------------------------------------------------

@@ -41,6 +41,7 @@ impl Plugin for UIPlugin {
                     hud::update_hud,
                     hud::handle_hud_toggle_input,
                     tower_menu::highlight_selected_tower,
+                    tower_menu::tint_palette_costs,
                     tower_menu::update_wave_preview,
                 )
                     .run_if(in_state(GameState::Playing)),

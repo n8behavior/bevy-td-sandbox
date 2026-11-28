@@ -297,6 +297,14 @@ Gameplay facts follow "Events vs Messages" above:
   `Health` and writes `DamageDealt`. A system that damages enemies joins
   `EnemyDamageSystems`. `check_enemy_death` runs after that set.
 
+## Spending Scrap
+
+The pile (`PileScrap`) is also the wallet. A purchase asks
+`pile::spending::Spending::can_afford` before it lowers `PileScrap`, and a
+cost display colors its cost from `Spending::spendable`, so a refused
+purchase also looks unaffordable. While a Classic wave runs, a purchase must
+leave 1 scrap in the pile, so spending alone never loses the run (#103).
+
 ## Build Commands
 
 ```bash

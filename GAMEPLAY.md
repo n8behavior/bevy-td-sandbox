@@ -17,7 +17,7 @@ The game alternates between two phases:
 - **Building** — Plan your maze between waves. Press **Enter** to start the next wave.
 - **Defending** — Towers fire automatically. The wave ends once every enemy has spawned, no enemy is left (killed or escaped), and no scrap drop is left (collected or expired).
 
-You can place, sell, upgrade, and repair towers in either phase.
+You can place, sell, upgrade, and repair towers in either phase. Your pile is also your wallet, and a wave that ends with an empty pile loses the run. So during **Defending**, a purchase (placing, upgrading, or repairing a tower) must leave at least **1 scrap** in your pile: spending alone can't lose the run, only enemies can empty your pile. A cost that would take your last scrap shows in red in the tower palette and the upgrade panel, and the purchase is refused. Selling is always allowed, and in Building you can spend down to 0.
 
 There are **20 waves** of increasing difficulty. Clear the last one and the run ends on a **YOU SURVIVED** screen.
 
@@ -233,7 +233,7 @@ Select **Endless Mode** from the main menu by pressing **E**. This is a continuo
 ### How It Works
 
 - Enemies spawn **continuously** from the start — there are no breaks
-- As in Classic, you can **place, sell, upgrade, and repair towers at any time**
+- As in Classic, you can **place, sell, upgrade, and repair towers at any time**. Unlike a Classic wave, a purchase may spend your last scrap
 - You start with **400 scrap** (1.6x Classic's 250) to build an initial maze
 - Spawn rate **accelerates** over time — starting at 1.5s between spawns, dropping to 0.25s
 

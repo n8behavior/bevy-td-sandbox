@@ -114,7 +114,7 @@ fn spawn_panel_text(world: &mut World, panel: Entity, text: String, color: Color
 }
 
 /// Panel section: render `[L] Reload: $X` (or `RELOAD: MAX`) on Mortars.
-fn render_mortar_section(world: &mut World, panel: Entity, tower: Entity, pile_scrap: u32) {
+fn render_mortar_section(world: &mut World, panel: Entity, tower: Entity, spendable: u32) {
     let Some(track_tier) = world
         .entity(tower)
         .get::<UpgradeTrack<ReloadKind>>()
@@ -125,7 +125,7 @@ fn render_mortar_section(world: &mut World, panel: Entity, tower: Entity, pile_s
 
     let (text, color) = if track_tier < ReloadKind::MAX_TIER {
         let cost = ReloadKind::cost(track_tier, 0);
-        let color = if pile_scrap >= cost {
+        let color = if spendable >= cost {
             RELOAD_LABEL_COLOR
         } else {
             RELOAD_BUSTED_COLOR
