@@ -45,7 +45,9 @@ newest pull request "Release vX.Y.Z", and:
 2. checks that its merge commit is on `origin/main` and has the version in `Cargo.toml`;
 3. tags the merge commit with the annotated tag `vX.Y.Z` and pushes the tag (only the tag);
 4. waits for the CI run of the merge commit;
-5. creates the GitHub release, and watches the Release workflow, which builds the web bundle and deploys to itch.io.
+5. creates the GitHub release, and watches the Release workflow.
+
+The GitHub release triggers the Release workflow. It builds four platforms (web, Windows, Mac, Linux), attaches each zip to the GitHub release as `bevy-td-sandbox-<platform>.zip`, checks the three desktop binaries, and pushes each zip to its own itch.io channel (`web`, `windows`, `mac`, `linux`). itch.io receives the builds only when all four built and the check passed.
 
 Afterwards, `git pull` on `main` gets the release commit.
 
@@ -92,5 +94,6 @@ When the script pauses at "Continue with release?", test in separate terminals:
 ## Post-release
 
 1. Watch workflows: `gh run list --limit 3`
-2. After the Release workflow completes, verify the itch.io build loads and plays correctly
-3. Verify the web zip is attached to the GitHub release
+2. After the Release workflow completes, verify the itch.io web build loads and plays correctly
+3. From the itch.io page, download and start each desktop build on its platform: Windows, a Mac, and Linux. The Mac and Windows builds are unsigned, so the first launch needs the steps in README.md ("Desktop downloads")
+4. Verify the web, Windows, Mac and Linux zips are attached to the GitHub release
