@@ -407,8 +407,7 @@ mod tests {
         PileState {
             cells: HashSet::new(),
             center: config.center(),
-            radius_tiles: 0.0,
-            last_radius_int: 0,
+            radius: 0,
         }
     }
 

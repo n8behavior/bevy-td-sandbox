@@ -1,15 +1,19 @@
+use std::collections::HashSet;
 use std::time::Duration;
 
+use bevy::camera::{CameraProjection, ComputedCameraValues, RenderTargetInfo};
 use bevy::ecs::system::RunSystemOnce;
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
+use bevy::window::WindowResolution;
 use bevy_northstar::prelude::*;
 use bevy_td_sandbox::audio::{GameAudioPlugin, GameSound, PlaySound};
 use bevy_td_sandbox::camera::components::{CameraController, ScreenShake};
 use bevy_td_sandbox::camera::systems::{apply_screen_shake, camera_reset};
 use bevy_td_sandbox::common::constants::{
-    PAPER_COLOR, PILE_COLLECTOR_RANGE, PILE_COLOR, PUDDLE_SLOW_FACTOR, RADIOACTIVE_DPS,
-    SCRAP_MAGNET_RANGE,
+    ENDLESS_STARTING_SCRAP, PAPER_COLOR, PILE_COLLECTOR_RANGE, PILE_COLOR, PILE_MAX_RADIUS,
+    PILE_PREVIEW_COLOR, PUDDLE_SLOW_FACTOR, RADIOACTIVE_DPS, SCRAP_MAGNET_RANGE, STARTING_SCRAP,
+    TILE_SIZE,
 };
 use bevy_td_sandbox::economy::components::ScrapDrop;
 use bevy_td_sandbox::endless::resources::EndlessSpawner;
@@ -17,13 +21,16 @@ use bevy_td_sandbox::endless::systems::endless_check_game_over;
 use bevy_td_sandbox::endless::systems::endless_spawn_enemies;
 use bevy_td_sandbox::enemy::EnemyPlugin;
 use bevy_td_sandbox::enemy::components::*;
-use bevy_td_sandbox::enemy::systems::enemy_escaped;
+use bevy_td_sandbox::enemy::systems::{enemy_escaped, enemy_reached_pile};
 use bevy_td_sandbox::grid::components::GridCell;
 use bevy_td_sandbox::grid::systems::grid_to_world_cfg;
+use bevy_td_sandbox::pathfinding::GridChanged;
 use bevy_td_sandbox::pathfinding::systems::recalculate_enemy_paths;
+use bevy_td_sandbox::pile::PilePlugin;
 use bevy_td_sandbox::pile::components::PileCell;
-use bevy_td_sandbox::pile::resources::{PileScrap, PileState};
-use bevy_td_sandbox::pile::systems::{update_pile_state, update_pile_visuals};
+use bevy_td_sandbox::pile::events::PileGrew;
+use bevy_td_sandbox::pile::resources::{EdgeCells, PileGrowth, PileScrap, PileState};
+use bevy_td_sandbox::pile::systems::{pile_can_grow, update_pile_state, update_pile_visuals};
 use bevy_td_sandbox::projectile::ProjectilePlugin;
 use bevy_td_sandbox::projectile::components::{AoEPayload, Projectile};
 use bevy_td_sandbox::projectile::events::ProjectileHit;
@@ -43,12 +50,16 @@ use bevy_td_sandbox::tower::components::*;
 use bevy_td_sandbox::tower::events::TowerWantsToFire;
 use bevy_td_sandbox::tower::explosive::ExplosivePlugin;
 use bevy_td_sandbox::tower::mortar::MortarPlugin;
+use bevy_td_sandbox::tower::mortar::components::ReloadKind;
 use bevy_td_sandbox::tower::placement::{
-    SelectedTower, confirm_tower_placement, reset_tower_serials,
+    SelectedTower, SellText, confirm_tower_placement, reset_tower_serials, sell_tower,
+    sell_towers_under_pile,
 };
-use bevy_td_sandbox::tower::systems::{default_fire_observer, slow_aura, turret_state_machine};
+use bevy_td_sandbox::tower::systems::{
+    default_fire_observer, scrap_magnet_collect, slow_aura, turret_state_machine,
+};
 use bevy_td_sandbox::tower::upgrade::{
-    InspectedTower, PanelSections, Primary, UpgradeApplied, UpgradeKind, UpgradeTrack,
+    InspectedTower, Magnet, PanelSections, Primary, UpgradeApplied, UpgradeKind, UpgradeTrack,
     apply_repair, apply_track_upgrade, register_default_panel_sections, setup_upgrade_panel,
     update_upgrade_panel,
 };
@@ -66,32 +77,36 @@ use bevy_td_sandbox::wave::systems::{
 // update_pile_state
 // ---------------------------------------------------------------------------
 
+/// The growth total at which the pile reaches radius 1 (5 cells).
+const RADIUS_1: u32 = 943;
+
+fn pile_cells(app: &App) -> HashSet<UVec3> {
+    app.world().resource::<PileState>().cells.clone()
+}
+
+fn growth_total(app: &App) -> u32 {
+    app.world().resource::<PileGrowth>().total
+}
+
+fn wallet(app: &App) -> u32 {
+    app.world().resource::<PileScrap>().amount
+}
+
 #[test]
-fn update_pile_state_recomputes_on_scrap_change() {
+fn update_pile_state_grows_with_the_growth_total() {
     let mut app = test_app();
-    let config = test_grid_config();
-    let center = config.center();
-    app.insert_resource(PileScrap { amount: 0 });
-    app.insert_resource(PileState {
-        cells: std::collections::HashSet::new(),
-        center,
-        radius_tiles: 0.0,
-        last_radius_int: 0,
-    });
-    app.insert_resource(config);
+    insert_empty_pile(&mut app, 0, test_grid_config());
     app.add_systems(Update, update_pile_state);
 
-    // First update — scrap is 0, should compute with radius 0 (center cell only).
+    // First update — growth is 0, should compute with radius 0 (center cell only).
     app.update();
-    let pile_state = app.world().resource::<PileState>();
-    assert_eq!(pile_state.cells.len(), 1);
+    assert_eq!(pile_cells(&app).len(), 1);
 
-    // Increase scrap significantly.
-    app.world_mut().resource_mut::<PileScrap>().amount = 100_000;
+    app.world_mut().resource_mut::<PileGrowth>().total = 3_770;
     app.update();
     let pile_state = app.world().resource::<PileState>();
-    assert!(pile_state.cells.len() > 1, "cells should grow with scrap");
-    assert!(pile_state.radius_tiles > 0.0);
+    assert_eq!(pile_state.radius, 2);
+    assert_eq!(pile_state.cells.len(), 13);
 }
 
 #[test]
@@ -106,70 +121,85 @@ fn update_pile_state_zero_scrap_minimal_cells() {
     assert_eq!(pile_state.cells.len(), 1);
 }
 
-// ---------------------------------------------------------------------------
-// update_pile_state — caching
-// ---------------------------------------------------------------------------
-
 #[test]
-fn update_pile_state_cache_skips_fractional_change() {
+fn update_pile_state_stops_at_the_cap() {
     let mut app = test_app();
-    insert_pile(&mut app, 50_000);
+    insert_pile(&mut app, 0);
     app.add_systems(Update, update_pile_state);
 
-    // Consume the initial "changed" resource.
-    app.update();
-    let cells_before = app.world().resource::<PileState>().cells.len();
-
-    // Tiny scrap bump — same integer radius, different float radius.
-    let old_radius = bevy_td_sandbox::pile::pile_radius(50_000);
-    let new_radius = bevy_td_sandbox::pile::pile_radius(50_001);
-    assert_eq!(
-        old_radius as u32, new_radius as u32,
-        "precondition: integer radius should not change"
-    );
-
-    app.world_mut().resource_mut::<PileScrap>().amount = 50_001;
+    app.world_mut().resource_mut::<PileGrowth>().total = u32::MAX;
     app.update();
 
     let pile_state = app.world().resource::<PileState>();
-    assert_eq!(
-        pile_state.cells.len(),
-        cells_before,
-        "cells should not recompute on fractional radius change"
-    );
-    // Float radius should still be updated even when cells are cached.
-    assert!(
-        (pile_state.radius_tiles - new_radius).abs() < 1e-6,
-        "radius_tiles should reflect updated float value"
-    );
+    assert_eq!(pile_state.radius, PILE_MAX_RADIUS);
+    assert_eq!(pile_state.cells.len(), 29);
+}
+
+#[test]
+fn update_pile_state_keeps_cells_below_the_next_step() {
+    let mut app = test_app();
+    insert_pile(&mut app, RADIUS_1);
+    app.add_systems(Update, update_pile_state);
+    app.update();
+    let cells_before = pile_cells(&app);
+    assert_eq!(cells_before.len(), 5, "precondition: radius 1");
+
+    // One short of radius 2.
+    app.world_mut().resource_mut::<PileGrowth>().total = 3_769;
+    app.update();
+
+    assert_eq!(pile_cells(&app), cells_before);
 }
 
 #[test]
 fn update_pile_state_cache_bypassed_when_empty() {
     let mut app = test_app();
-    let config = test_grid_config();
-    let center = config.center();
-
-    // Manually set up: non-zero scrap, matching last_radius_int, but empty cells.
-    let radius = bevy_td_sandbox::pile::pile_radius(50_000);
-    app.insert_resource(PileScrap { amount: 50_000 });
-    app.insert_resource(PileState {
-        cells: std::collections::HashSet::new(),
-        center,
-        radius_tiles: radius,
-        last_radius_int: radius as u32,
-    });
-    app.insert_resource(bevy_td_sandbox::pile::resources::EdgeCells(Vec::new()));
-    app.insert_resource(config);
+    // Manually set up: non-zero growth, matching radius, but empty cells.
+    insert_empty_pile(&mut app, RADIUS_1, test_grid_config());
+    app.world_mut().resource_mut::<PileState>().radius = 1;
     app.add_systems(Update, update_pile_state);
 
     app.update();
 
-    let pile_state = app.world().resource::<PileState>();
-    assert!(
-        !pile_state.cells.is_empty(),
-        "cache should be bypassed when cells are empty, even if last_radius_int matches"
+    assert_eq!(
+        pile_cells(&app).len(),
+        5,
+        "cache should be bypassed when cells are empty, even if the radius matches"
     );
+}
+
+/// Every cell that `PileGrew` reported.
+#[derive(Resource, Default)]
+struct TakenCells(HashSet<UVec3>);
+
+#[test]
+fn update_pile_state_triggers_pile_grew_with_the_cells_it_took() {
+    let mut app = test_app();
+    insert_pile(&mut app, 0);
+    app.init_resource::<TakenCells>();
+    app.add_observer(|grew: On<PileGrew>, mut taken: ResMut<TakenCells>| {
+        taken.0.extend(grew.cells.iter().copied());
+    });
+    app.add_systems(Update, update_pile_state);
+
+    app.update();
+    assert!(
+        app.world().resource::<TakenCells>().0.is_empty(),
+        "no growth, no PileGrew"
+    );
+
+    app.world_mut().resource_mut::<PileGrowth>().total = RADIUS_1;
+    app.update();
+
+    let center = test_grid_config().center();
+    let ring: HashSet<UVec3> = [
+        UVec3::new(center.x + 1, center.y, 0),
+        UVec3::new(center.x - 1, center.y, 0),
+        UVec3::new(center.x, center.y + 1, 0),
+        UVec3::new(center.x, center.y - 1, 0),
+    ]
+    .into();
+    assert_eq!(app.world().resource::<TakenCells>().0, ring);
 }
 
 // ---------------------------------------------------------------------------
@@ -179,6 +209,7 @@ fn update_pile_state_cache_bypassed_when_empty() {
 #[test]
 fn update_pile_visuals_adds_pile_cell_and_color() {
     let mut app = test_app();
+    app.init_resource::<GameMode>();
     insert_pile(&mut app, 50_000);
 
     let config = test_grid_config();
@@ -212,6 +243,7 @@ fn update_pile_visuals_adds_pile_cell_and_color() {
 #[test]
 fn update_pile_visuals_removes_pile_cell_and_restores_color() {
     let mut app = test_app();
+    app.init_resource::<GameMode>();
     insert_empty_pile(&mut app, 0, test_grid_config());
 
     let config = test_grid_config();
@@ -250,6 +282,7 @@ fn update_pile_visuals_removes_pile_cell_and_restores_color() {
 #[test]
 fn update_pile_visuals_skips_tower_entities() {
     let mut app = test_app();
+    app.init_resource::<GameMode>();
     insert_pile(&mut app, 50_000);
 
     let config = test_grid_config();
@@ -284,6 +317,7 @@ fn update_pile_visuals_skips_tower_entities() {
 #[test]
 fn update_pile_visuals_skips_terrain_entities() {
     let mut app = test_app();
+    app.init_resource::<GameMode>();
     insert_pile(&mut app, 50_000);
 
     let config = test_grid_config();
@@ -315,6 +349,82 @@ fn update_pile_visuals_skips_terrain_entities() {
     );
 }
 
+/// Spawns a paper grid cell at `offset` from the pile center.
+fn spawn_cell_near_pile(app: &mut App, offset: IVec2) -> Entity {
+    let center = test_grid_config().center().truncate().as_ivec2();
+    app.world_mut()
+        .spawn((
+            GridCell {
+                coord: center + offset,
+            },
+            Sprite::from_color(PAPER_COLOR, Vec2::splat(19.0)),
+        ))
+        .id()
+}
+
+fn cell_color(app: &App, cell: Entity) -> Color {
+    app.world().get::<Sprite>(cell).unwrap().color
+}
+
+fn set_phase(app: &mut App, phase: PlayPhase) {
+    app.world_mut()
+        .resource_mut::<NextState<PlayPhase>>()
+        .set(phase);
+    app.update();
+}
+
+#[test]
+fn classic_tints_the_next_step_only_during_building() {
+    let mut app = ui_app();
+    insert_pile(&mut app, STARTING_SCRAP);
+    let pile = spawn_cell_near_pile(&mut app, IVec2::ZERO);
+    let next_step = spawn_cell_near_pile(&mut app, IVec2::X);
+    let beyond = spawn_cell_near_pile(&mut app, IVec2::new(2, 0));
+    app.add_systems(Update, update_pile_visuals);
+
+    app.update();
+    assert_eq!(cell_color(&app, pile), PILE_COLOR);
+    assert_eq!(cell_color(&app, next_step), PILE_PREVIEW_COLOR);
+    assert_eq!(cell_color(&app, beyond), PAPER_COLOR);
+
+    set_phase(&mut app, PlayPhase::Defending);
+    assert_eq!(
+        cell_color(&app, next_step),
+        PAPER_COLOR,
+        "no preview in a wave"
+    );
+
+    set_phase(&mut app, PlayPhase::Building);
+    assert_eq!(cell_color(&app, next_step), PILE_PREVIEW_COLOR);
+}
+
+#[test]
+fn endless_tints_the_next_step_while_defending() {
+    let mut app = ui_app();
+    app.insert_resource(GameMode::Endless);
+    set_phase(&mut app, PlayPhase::Defending);
+    insert_pile(&mut app, ENDLESS_STARTING_SCRAP);
+    let next_step = spawn_cell_near_pile(&mut app, IVec2::NEG_Y);
+    app.add_systems(Update, update_pile_visuals);
+
+    app.update();
+
+    assert_eq!(cell_color(&app, next_step), PILE_PREVIEW_COLOR);
+}
+
+#[test]
+fn no_cells_are_tinted_at_the_cap() {
+    let mut app = ui_app();
+    insert_pile(&mut app, u32::MAX);
+    let edge = spawn_cell_near_pile(&mut app, IVec2::new(3, 0));
+    let outside = spawn_cell_near_pile(&mut app, IVec2::new(4, 0));
+    app.add_systems(Update, update_pile_visuals);
+
+    app.update();
+
+    assert_eq!(cell_color(&app, edge), PILE_COLOR);
+    assert_eq!(cell_color(&app, outside), PAPER_COLOR);
+}
 // ---------------------------------------------------------------------------
 // Pile constants
 // ---------------------------------------------------------------------------
@@ -350,6 +460,571 @@ fn init_pile_spawns_collector_with_constant_range() {
         found,
         "init_pile should spawn a ScrapCollector with range == PILE_COLLECTOR_RANGE ({PILE_COLLECTOR_RANGE})"
     );
+}
+
+#[test]
+fn init_pile_seeds_the_wallet_and_the_growth_total() {
+    use bevy_td_sandbox::pile::init_pile;
+
+    for (mode, starting_scrap) in [
+        (GameMode::Classic, STARTING_SCRAP),
+        (GameMode::Endless, ENDLESS_STARTING_SCRAP),
+    ] {
+        let mut app = test_app();
+        app.insert_resource(test_grid_config());
+        app.insert_resource(mode);
+        app.add_systems(Update, init_pile);
+        app.update();
+
+        assert_eq!(wallet(&app), starting_scrap, "{mode:?} wallet");
+        assert_eq!(growth_total(&app), starting_scrap, "{mode:?} growth");
+        assert_eq!(pile_cells(&app).len(), 1, "{mode:?} starts at radius 0");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pile growth: only collected scrap grows the pile, never the wallet
+// ---------------------------------------------------------------------------
+
+/// Lets the pile grow at any time (Endless), with `update_pile_state` in
+/// `PostUpdate`, after the wallet changes that a test makes in `Update`.
+fn grow_pile_at_any_time(app: &mut App) {
+    app.insert_resource(GameMode::Endless);
+    app.add_systems(PostUpdate, update_pile_state.run_if(pile_can_grow));
+}
+
+/// Asserts that the pile still has the growth total `total` and the cells
+/// `cells`, whatever the wallet did.
+fn assert_pile_unchanged(app: &App, total: u32, cells: &HashSet<UVec3>) {
+    assert_eq!(growth_total(app), total, "growth total");
+    assert_eq!(&pile_cells(app), cells, "pile cells");
+}
+
+fn press_key(app: &mut App, key: KeyCode) {
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(key);
+}
+
+/// The pile and the wallet both start at `RADIUS_1`, so any spending that
+/// sized the pile would shrink it to its center cell.
+#[test]
+fn placing_a_tower_leaves_the_pile() {
+    let mut app = placement_app();
+    insert_pile(&mut app, RADIUS_1);
+    grow_pile_at_any_time(&mut app);
+    app.update();
+    let cells = pile_cells(&app);
+    assert_eq!(cells.len(), 5, "precondition: radius 1");
+
+    place_tower(&mut app, 0, IVec2::new(2, 3));
+
+    assert_eq!(wallet(&app), RADIUS_1 - 10, "the tower is paid");
+    assert_pile_unchanged(&app, RADIUS_1, &cells);
+}
+
+/// Pays the `K` upgrade of an inspected tower, with the pile and the wallet
+/// at `RADIUS_1`.
+fn assert_upgrade_leaves_the_pile<K: UpgradeKind>() {
+    let mut app = test_app();
+    insert_pile(&mut app, RADIUS_1);
+    grow_pile_at_any_time(&mut app);
+    app.init_resource::<ButtonInput<KeyCode>>();
+    app.add_message::<UpgradeApplied<K>>();
+    let tower = app
+        .world_mut()
+        .spawn((
+            Tower,
+            TowerState::Active,
+            UpgradeTrack::<K>::default(),
+            TowerCost(100),
+            BaseCost(100),
+            Transform::default(),
+        ))
+        .id();
+    app.insert_resource(InspectedTower(Some(tower)));
+    app.add_systems(Update, apply_track_upgrade::<K>);
+    app.update();
+    let cells = pile_cells(&app);
+
+    press_key(&mut app, K::KEY);
+    app.update();
+
+    assert_eq!(
+        app.world().get::<UpgradeTrack<K>>(tower).unwrap().tier,
+        1,
+        "the {} upgrade is applied",
+        K::LABEL
+    );
+    assert_eq!(
+        wallet(&app),
+        RADIUS_1 - K::cost(0, 100),
+        "the upgrade is paid"
+    );
+    assert_pile_unchanged(&app, RADIUS_1, &cells);
+}
+
+#[test]
+fn primary_upgrade_leaves_the_pile() {
+    assert_upgrade_leaves_the_pile::<Primary>();
+}
+
+#[test]
+fn magnet_upgrade_leaves_the_pile() {
+    assert_upgrade_leaves_the_pile::<Magnet>();
+}
+
+#[test]
+fn mortar_reload_upgrade_leaves_the_pile() {
+    assert_upgrade_leaves_the_pile::<ReloadKind>();
+}
+
+#[test]
+fn repair_leaves_the_pile() {
+    let mut app = test_app();
+    insert_pile(&mut app, RADIUS_1);
+    grow_pile_at_any_time(&mut app);
+    app.init_resource::<ButtonInput<KeyCode>>();
+    let tower = app
+        .world_mut()
+        .spawn((
+            Tower,
+            TowerState::Active,
+            TowerHealth {
+                current: 10.0,
+                max: 300.0,
+            },
+            BaseCost(100),
+            TowerColor(Color::WHITE),
+            UpgradeTrack::<Primary>::default(),
+            Sprite::default(),
+            Transform::default(),
+        ))
+        .id();
+    app.insert_resource(InspectedTower(Some(tower)));
+    app.add_systems(Update, apply_repair);
+    app.update();
+    let cells = pile_cells(&app);
+
+    press_key(&mut app, KeyCode::KeyR);
+    app.update();
+
+    assert_eq!(
+        app.world().get::<TowerHealth>(tower).unwrap().current,
+        300.0
+    );
+    assert_eq!(wallet(&app), RADIUS_1 - 30, "the repair is paid");
+    assert_pile_unchanged(&app, RADIUS_1, &cells);
+}
+
+/// The pile never shrinks: a theft after a growth step leaves its cells.
+#[test]
+fn theft_after_a_growth_step_leaves_the_pile() {
+    let mut app = test_app();
+    insert_pile(&mut app, STARTING_SCRAP);
+    grow_pile_at_any_time(&mut app);
+    app.world_mut().resource_mut::<PileScrap>().amount = RADIUS_1;
+    app.world_mut().resource_mut::<PileGrowth>().total = RADIUS_1;
+    app.update();
+    let cells = pile_cells(&app);
+    assert_eq!(cells.len(), 5, "precondition: the pile grew to radius 1");
+
+    let thief = app
+        .world_mut()
+        .spawn((
+            Enemy,
+            EnemyState::Approaching,
+            StealsScrap,
+            LootValue(900),
+            AgentPos(test_grid_config().center()),
+        ))
+        .id();
+    app.add_systems(Update, enemy_reached_pile);
+    app.update();
+
+    assert_eq!(
+        app.world().get::<StolenScrap>(thief).map(|s| s.0),
+        Some(900)
+    );
+    assert_eq!(
+        wallet(&app),
+        RADIUS_1 - 900,
+        "the thief takes its loot value"
+    );
+    assert_pile_unchanged(&app, RADIUS_1, &cells);
+}
+
+#[test]
+fn collecting_a_drop_adds_its_value_to_the_growth_total() {
+    let mut app = test_app();
+    insert_pile(&mut app, RADIUS_1 - 1);
+    grow_pile_at_any_time(&mut app);
+    app.world_mut()
+        .spawn((ScrapCollector { range: 100.0 }, Transform::default()));
+    app.world_mut().spawn((
+        ScrapDrop {
+            value: 1,
+            lifetime: Timer::from_seconds(10.0, TimerMode::Once),
+        },
+        Transform::default(),
+    ));
+    app.add_systems(Update, scrap_magnet_collect);
+
+    app.update();
+
+    assert_eq!(wallet(&app), RADIUS_1);
+    assert_eq!(growth_total(&app), RADIUS_1);
+    assert_eq!(pile_cells(&app).len(), 5, "the drop grows the pile");
+}
+
+// ---------------------------------------------------------------------------
+// Pile growth: when it grows (Classic at Building, Endless at once)
+// ---------------------------------------------------------------------------
+
+/// A run in `mode` with the real `PilePlugin`, defending, and
+/// `scrap_magnet_collect` collecting drops into the pile.
+fn pile_run_app(mode: GameMode) -> App {
+    let mut app = test_app();
+    app.init_state::<GameState>();
+    app.add_sub_state::<PlayPhase>();
+    app.insert_resource(mode);
+    app.insert_resource(test_grid_config());
+    app.add_plugins(PilePlugin);
+    app.add_systems(
+        Update,
+        scrap_magnet_collect.run_if(in_state(GameState::Playing)),
+    );
+    set_game_state(&mut app, GameState::Playing);
+    set_phase(&mut app, PlayPhase::Defending);
+    app
+}
+
+/// Drops `value` scrap on the pile center: the pile collects it in the next
+/// update.
+fn drop_on_pile(app: &mut App, value: u32) {
+    let config = test_grid_config();
+    let center = grid_to_world_cfg(config.center(), &config);
+    app.world_mut().spawn((
+        ScrapDrop {
+            value,
+            lifetime: Timer::from_seconds(10.0, TimerMode::Once),
+        },
+        Transform::from_translation(center.extend(0.0)),
+    ));
+}
+
+#[test]
+fn classic_pile_grows_when_the_next_building_phase_starts() {
+    let mut app = pile_run_app(GameMode::Classic);
+    assert_eq!(pile_cells(&app).len(), 1, "precondition: radius 0");
+
+    drop_on_pile(&mut app, RADIUS_1 - STARTING_SCRAP);
+    app.update();
+    assert_eq!(growth_total(&app), RADIUS_1, "the drop is collected");
+    app.update();
+    assert_eq!(
+        pile_cells(&app).len(),
+        1,
+        "the pile waits for the wave to end"
+    );
+
+    set_phase(&mut app, PlayPhase::Building);
+    assert_eq!(
+        pile_cells(&app).len(),
+        5,
+        "the pile grows as Building starts"
+    );
+}
+
+#[test]
+fn endless_pile_grows_on_the_frame_the_total_passes_a_step() {
+    let mut app = pile_run_app(GameMode::Endless);
+
+    drop_on_pile(&mut app, RADIUS_1 - ENDLESS_STARTING_SCRAP - 1);
+    app.update();
+    assert_eq!(growth_total(&app), RADIUS_1 - 1);
+    assert_eq!(pile_cells(&app).len(), 1, "one short of the step");
+
+    drop_on_pile(&mut app, 1);
+    app.update();
+    assert_eq!(growth_total(&app), RADIUS_1);
+    assert_eq!(
+        pile_cells(&app).len(),
+        5,
+        "the pile grows in the update that collects the drop"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Pile growth: towers in its way are sold
+// ---------------------------------------------------------------------------
+
+/// How many times `GridChanged` was triggered.
+#[derive(Resource, Default)]
+struct GridChanges(u32);
+
+fn count_grid_changes(_changed: On<GridChanged>, mut changes: ResMut<GridChanges>) {
+    changes.0 += 1;
+}
+
+/// An app on an open 40x32 nav grid where the pile, with the wallet and
+/// the growth total at `scrap`, can grow at any time and sells the towers
+/// it grows over. Counts `GridChanged` in `GridChanges`.
+fn tower_sale_app(scrap: u32) -> App {
+    let mut app = test_app();
+    insert_pile(&mut app, scrap);
+    grow_pile_at_any_time(&mut app);
+    app.init_resource::<InspectedTower>();
+    app.init_resource::<GridChanges>();
+    app.add_observer(sell_towers_under_pile);
+    app.add_observer(count_grid_changes);
+    spawn_test_grid(&mut app, 40, 32);
+    app
+}
+
+fn set_nav(app: &mut App, cell: IVec2, nav: Nav) {
+    let mut grids = app.world_mut().query::<&mut OrdinalGrid>();
+    let mut grid = grids.single_mut(app.world_mut()).unwrap();
+    grid.set_nav(cell.as_uvec2().extend(0), nav);
+    grid.build();
+}
+
+fn nav_at(app: &mut App, cell: IVec2) -> Option<Nav> {
+    let mut grids = app.world_mut().query::<&OrdinalGrid>();
+    grids
+        .single(app.world())
+        .unwrap()
+        .nav(cell.as_uvec2().extend(0))
+}
+
+/// Spawns a placed, path-blocking tower on `cell` that cost `cost`, and
+/// makes its cell impassable.
+fn spawn_blocking_tower(app: &mut App, cell: IVec2, state: TowerState, cost: u32) -> Entity {
+    let tower = app
+        .world_mut()
+        .spawn((
+            Tower,
+            state,
+            GridCell { coord: cell },
+            TowerCost(cost),
+            BlocksNav,
+            Transform::default(),
+        ))
+        .id();
+    set_nav(app, cell, Nav::Impassable);
+    tower
+}
+
+/// The texts of the floating "+N" refunds, sorted.
+fn sell_texts(app: &mut App) -> Vec<String> {
+    let mut texts: Vec<String> = app
+        .world_mut()
+        .query_filtered::<&Text2d, With<SellText>>()
+        .iter(app.world())
+        .map(|text| text.0.clone())
+        .collect();
+    texts.sort();
+    texts
+}
+
+#[test]
+fn pile_sells_the_towers_it_grows_over() {
+    let mut app = tower_sale_app(STARTING_SCRAP);
+    let center = test_grid_config().center().truncate().as_ivec2();
+    let active_cell = center + IVec2::X;
+    let rubble_cell = center + IVec2::Y;
+    let far_cell = center + IVec2::new(5, 0);
+    let active = spawn_blocking_tower(&mut app, active_cell, TowerState::Active, 100);
+    let rubble = spawn_blocking_tower(&mut app, rubble_cell, TowerState::Rubble, 200);
+    let far = spawn_blocking_tower(&mut app, far_cell, TowerState::Active, 100);
+    app.insert_resource(InspectedTower(Some(active)));
+    app.update();
+    assert_eq!(app.world().resource::<GridChanges>().0, 0, "no growth yet");
+
+    app.world_mut().resource_mut::<PileGrowth>().total = RADIUS_1;
+    app.update();
+
+    assert_eq!(
+        wallet(&app),
+        STARTING_SCRAP + 60 + 120,
+        "60% of each tower's cost"
+    );
+    assert!(
+        app.world().get::<Tower>(active).is_none(),
+        "active tower sold"
+    );
+    assert!(
+        app.world().get::<Tower>(rubble).is_none(),
+        "rubble tower sold"
+    );
+    assert!(
+        app.world().get::<Tower>(far).is_some(),
+        "the far tower stays"
+    );
+    assert_eq!(nav_at(&mut app, active_cell), Some(Nav::Passable(1)));
+    assert_eq!(nav_at(&mut app, rubble_cell), Some(Nav::Passable(1)));
+    assert_eq!(nav_at(&mut app, far_cell), Some(Nav::Impassable));
+    assert_eq!(app.world().resource::<GridChanges>().0, 2, "one per sale");
+    assert_eq!(app.world().resource::<InspectedTower>().0, None);
+    assert_eq!(sell_texts(&mut app), ["+120", "+60"]);
+}
+
+/// Puts a window and a 2D camera over the 40x32 test grid, with the cursor
+/// over `cell`, so `sell_tower` can read a click.
+fn point_cursor_at(app: &mut App, cell: IVec2) {
+    let config = test_grid_config();
+    let size = Vec2::new(config.width as f32, config.height as f32) * TILE_SIZE;
+    let world = grid_to_world_cfg(cell.as_uvec2().extend(0), &config);
+    // The viewport's y axis points down, the world's up.
+    let cursor = Vec2::new(world.x + size.x / 2.0, size.y / 2.0 - world.y);
+
+    let mut window = Window {
+        resolution: WindowResolution::new(size.x as u32, size.y as u32),
+        ..default()
+    };
+    window.set_cursor_position(Some(cursor));
+    app.world_mut().spawn(window);
+
+    // The game's 2D projection at pixel scale 1, as `camera_system` would
+    // compute it for this window.
+    let mut projection = OrthographicProjection::default_2d();
+    projection.update(size.x, size.y);
+    app.world_mut().spawn((
+        Camera {
+            computed: ComputedCameraValues {
+                clip_from_view: projection.get_clip_from_view(),
+                target_info: Some(RenderTargetInfo {
+                    physical_size: size.as_uvec2(),
+                    scale_factor: 1.0,
+                }),
+                ..default()
+            },
+            ..default()
+        },
+        GlobalTransform::IDENTITY,
+    ));
+}
+
+/// Right-click sales work as before the sale moved into `TowerSales`. The
+/// refund also takes the wallet past a step, and the pile stays.
+#[test]
+fn right_click_sells_a_tower() {
+    let mut app = tower_sale_app(RADIUS_1 - 1);
+    app.init_resource::<ButtonInput<MouseButton>>();
+    let cell = IVec2::new(5, 5);
+    let tower = spawn_blocking_tower(&mut app, cell, TowerState::Active, 100);
+    app.insert_resource(InspectedTower(Some(tower)));
+    point_cursor_at(&mut app, cell);
+    app.add_systems(Update, sell_tower);
+    app.update();
+    let cells = pile_cells(&app);
+    assert!(
+        app.world().get::<Tower>(tower).is_some(),
+        "no click, no sale"
+    );
+
+    app.world_mut()
+        .resource_mut::<ButtonInput<MouseButton>>()
+        .press(MouseButton::Right);
+    app.update();
+
+    assert!(app.world().get::<Tower>(tower).is_none(), "tower sold");
+    assert_eq!(wallet(&app), RADIUS_1 - 1 + 60, "60% of the tower's cost");
+    assert_eq!(nav_at(&mut app, cell), Some(Nav::Passable(1)));
+    assert_eq!(app.world().resource::<GridChanges>().0, 1);
+    assert_eq!(app.world().resource::<InspectedTower>().0, None);
+    assert_eq!(sell_texts(&mut app), ["+60"]);
+    assert_pile_unchanged(&app, RADIUS_1 - 1, &cells);
+}
+
+/// The pile grows over a blocking tower next to it. A new enemy's goal is
+/// the nearest pile cell, the one the tower stood on: the sale made it
+/// passable, so A* can reach it.
+#[test]
+fn enemy_goal_is_never_an_impassable_pile_cell() {
+    let mut app = spawn_enemies_app();
+    let config = test_grid_config();
+    let center = config.center();
+    // The only edge cell is right of the pile.
+    app.insert_resource(EdgeCells(vec![UVec3::new(config.width - 1, center.y, 0)]));
+    app.init_resource::<InspectedTower>();
+    app.add_observer(sell_towers_under_pile);
+    let next_to_pile = center.truncate().as_ivec2() + IVec2::X;
+    spawn_blocking_tower(&mut app, next_to_pile, TowerState::Active, 50);
+
+    app.world_mut().resource_mut::<PileGrowth>().total = RADIUS_1;
+    app.world_mut()
+        .run_system_once(update_pile_state)
+        .expect("update_pile_state runs");
+    for _ in 0..3 {
+        app.update();
+    }
+
+    let goal = app
+        .world_mut()
+        .query_filtered::<&Pathfind, With<Enemy>>()
+        .single(app.world())
+        .expect("one enemy spawned")
+        .goal;
+    assert_eq!(goal, next_to_pile.as_uvec2().extend(0));
+    let nav = nav_at(&mut app, next_to_pile);
+    assert!(
+        matches!(nav, Some(Nav::Passable(_))),
+        "the goal must be passable, got {nav:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Pile growth: the HUD shows the scrap to the next step
+// ---------------------------------------------------------------------------
+
+/// The growth text after one update in `mode` and `phase`, with the growth
+/// total at `total`.
+fn growth_text(mode: GameMode, phase: PlayPhase, total: u32) -> String {
+    let mut app = ui_app();
+    app.insert_resource(mode);
+    set_phase(&mut app, phase);
+    app.insert_resource(PileGrowth { total });
+    app.world_mut().spawn((Text::new("stale"), PileGrowthText));
+    app.add_systems(
+        Update,
+        update_pile_growth_text.run_if(in_state(GameState::Playing)),
+    );
+    app.update();
+    app.world_mut()
+        .query_filtered::<&Text, With<PileGrowthText>>()
+        .single(app.world())
+        .unwrap()
+        .0
+        .clone()
+}
+
+#[test]
+fn hud_growth_text_during_classic_building() {
+    let text = growth_text(GameMode::Classic, PlayPhase::Building, STARTING_SCRAP);
+    assert_eq!(text, "Pile grows in 693");
+}
+
+#[test]
+fn hud_growth_text_hidden_during_classic_defending() {
+    let text = growth_text(GameMode::Classic, PlayPhase::Defending, STARTING_SCRAP);
+    assert_eq!(text, "");
+}
+
+#[test]
+fn hud_growth_text_in_endless() {
+    let text = growth_text(
+        GameMode::Endless,
+        PlayPhase::Defending,
+        ENDLESS_STARTING_SCRAP,
+    );
+    assert_eq!(text, "Pile grows in 543");
+}
+
+#[test]
+fn hud_growth_text_hidden_at_the_cap() {
+    let text = growth_text(GameMode::Classic, PlayPhase::Building, 8_483);
+    assert_eq!(text, "");
 }
 
 // ---------------------------------------------------------------------------
@@ -1990,8 +2665,6 @@ fn endless_game_over_blocked_by_drops_and_enemies() {
 /// `FixedUpdate` to match production scheduling.
 fn endless_spawn_app() -> App {
     use bevy_td_sandbox::common::constants::CHUNK_SIZE;
-    use bevy_td_sandbox::pile::resources::EdgeCells;
-    use std::collections::HashSet;
 
     let mut app = test_app();
     app.init_state::<GameState>();
@@ -2019,8 +2692,7 @@ fn endless_spawn_app() -> App {
     app.insert_resource(PileState {
         cells: HashSet::new(),
         center: config.center(),
-        radius_tiles: 0.0,
-        last_radius_int: 0,
+        radius: 0,
     });
     app.insert_resource(config);
     // A system parameter. Without it, each FixedUpdate step panics, and one
@@ -2069,8 +2741,6 @@ fn endless_spawn_guard_empty_edge_cells() {
 /// Empty pile_state.cells → no enemies spawned, no panic.
 #[test]
 fn endless_spawn_guard_empty_pile_cells() {
-    use bevy_td_sandbox::pile::resources::EdgeCells;
-
     let mut app = endless_spawn_app();
     // Add edge cells so only the pile guard fires.
     app.insert_resource(EdgeCells(vec![UVec3::new(0, 0, 0)]));
