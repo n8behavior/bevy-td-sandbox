@@ -6,6 +6,7 @@
 
 pub mod indicator;
 pub mod keys;
+pub mod pathing;
 
 pub use indicator::DevToggles;
 
@@ -16,6 +17,7 @@ pub struct DevPlugin;
 impl Plugin for DevPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<DevToggles>()
+            .add_plugins(pathing::ShowPathingPlugin)
             .add_systems(Startup, indicator::setup_indicator)
             .add_systems(
                 Update,
@@ -25,5 +27,39 @@ impl Plugin for DevPlugin {
                 )
                     .chain(),
             );
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use bevy::prelude::*;
+
+    use super::DevPlugin;
+    use crate::test_helpers::test_app;
+
+    /// A headless app with [`DevPlugin`] and keyboard input, after its
+    /// first update.
+    pub fn dev_app() -> App {
+        with_dev(test_app())
+    }
+
+    /// Adds keyboard input and [`DevPlugin`] to `app`, and runs its first
+    /// update.
+    pub fn with_dev(mut app: App) -> App {
+        app.insert_resource(ButtonInput::<KeyCode>::default());
+        app.add_plugins(DevPlugin);
+        app.update();
+        app
+    }
+
+    /// Presses and releases `key` across one frame.
+    pub fn tap(app: &mut App, key: KeyCode) {
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(key);
+        app.update();
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.release(key);
+        keys.clear();
     }
 }

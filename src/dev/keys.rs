@@ -17,12 +17,22 @@ pub struct DevKey {
 /// Shows or hides the list of dev keys.
 pub const KEY_LIST: KeyCode = KeyCode::F1;
 
+/// Cycles Show pathing: off, all enemies, problem enemies.
+pub const SHOW_PATHING: KeyCode = KeyCode::F2;
+
 /// Every dev key, in the order the key list shows them.
-pub const DEV_KEYS: &[DevKey] = &[DevKey {
-    key: KEY_LIST,
-    name: "Dev keys",
-    description: "Show or hide this list",
-}];
+pub const DEV_KEYS: &[DevKey] = &[
+    DevKey {
+        key: KEY_LIST,
+        name: "Dev keys",
+        description: "Show or hide this list",
+    },
+    DevKey {
+        key: SHOW_PATHING,
+        name: "Show pathing",
+        description: "Draw enemy routes: off, all, problems",
+    },
+];
 
 #[cfg(test)]
 mod tests {

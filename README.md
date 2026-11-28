@@ -103,9 +103,16 @@ corner, with one line for each dev toggle that is on. Dev keys are
 F-keys (`F1`–`F10` and `F12`; `F11` is fullscreen), so none is a
 gameplay key. On a Mac keyboard, hold Fn.
 
-| Key  | Name     | What it does                                      |
-|------|----------|---------------------------------------------------|
-| `F1` | Dev keys | Show or hide the list of dev keys and their state |
+| Key  | Name         | What it does                                                                 |
+|------|--------------|------------------------------------------------------------------------------|
+| `F1` | Dev keys     | Show or hide the list of dev keys and their state                            |
+| `F2` | Show pathing | Draw enemy routes. Cycles off, all enemies, only enemies with a pathing problem |
+
+Show pathing draws where each enemy has been (faint) and where it is
+still going (solid), in its type's color, with a small circle at its
+goal. A red ✕ replaces the goal circle when the goal is out of reach. A
+red circle marks an enemy with a pathing problem: its pathfinding failed,
+it has no route, or it has a route but has not changed cells for 5 s.
 
 ### Build profiles
 

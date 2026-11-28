@@ -1,3 +1,4 @@
+use bevy::ecs::query::QueryData;
 use bevy::prelude::*;
 use bevy_northstar::prelude::*;
 
@@ -56,19 +57,62 @@ pub fn log_pathfinding_failures(
     }
 }
 
+/// How long an enemy with a route can stay in one cell before it is
+/// [`StuckReason::NotMoving`]. The slowest enemy, the Boss at speed 20,
+/// takes about 1 s to cross a cell, so this leaves room for slows.
+pub const NOT_MOVING_SECS: f32 = 5.0;
+
+/// Why an enemy is stuck, from [`stuck_reason`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StuckReason {
+    /// bevy_northstar found no path to its goal (`PathfindingFailed`).
+    Failed,
+    /// It has none of `Pathfind`, `Path` and `NextPos`.
+    NoRoute,
+    /// It has a route, but its cell has not changed for [`NOT_MOVING_SECS`].
+    NotMoving,
+}
+
+/// The pathfinding components of an enemy that [`stuck_reason`] reads.
+#[derive(QueryData)]
+pub struct Pathing {
+    pub failed: Has<PathfindingFailed>,
+    pub pathfind: Option<&'static Pathfind>,
+    pub path: Option<&'static Path>,
+    pub next_pos: Option<&'static NextPos>,
+}
+
+impl PathingItem<'_, '_> {
+    /// Whether it has a step to take: a `NextPos`, or a `Path` with cells left.
+    pub fn has_route(&self) -> bool {
+        self.next_pos.is_some() || self.path.is_some_and(|path| !path.is_empty())
+    }
+}
+
+/// The stuck rule: why the enemy is stuck, or `None` when it is not.
+/// `check_stuck_enemies` and dev mode's Show pathing both use it.
+///
+/// `still_secs` is how long the enemy's cell has not changed. A caller that
+/// does not keep that time passes `None`, and gets no `NotMoving`.
+pub fn stuck_reason(pathing: &PathingItem, still_secs: Option<f32>) -> Option<StuckReason> {
+    if pathing.failed {
+        Some(StuckReason::Failed)
+    } else if pathing.pathfind.is_none() && pathing.path.is_none() && pathing.next_pos.is_none() {
+        Some(StuckReason::NoRoute)
+    } else if pathing.has_route() && still_secs.is_some_and(|secs| secs >= NOT_MOVING_SECS) {
+        Some(StuckReason::NotMoving)
+    } else {
+        None
+    }
+}
+
 /// Periodic check (every 2 s) for enemies stuck without any pathfinding state.
+///
+/// It warns only about [`StuckReason::NoRoute`]: `log_pathfinding_failures`
+/// warns once about each failure, and this check keeps no time of the last
+/// cell change, which `NotMoving` needs.
 pub fn check_stuck_enemies(
-    enemies: Query<
-        (
-            Entity,
-            &AgentPos,
-            &EnemyState,
-            Has<Pathfind>,
-            Has<Path>,
-            Has<NextPos>,
-        ),
-        With<Enemy>,
-    >,
+    enemies: Query<(Entity, &AgentPos, &EnemyState, Pathing), With<Enemy>>,
     time: Res<Time>,
     mut timer: Local<Option<Timer>>,
 ) {
@@ -78,8 +122,8 @@ pub fn check_stuck_enemies(
         return;
     }
 
-    for (entity, pos, state, has_pf, has_path, has_next) in &enemies {
-        if !has_pf && !has_path && !has_next {
+    for (entity, pos, state, pathing) in &enemies {
+        if stuck_reason(&pathing, None) == Some(StuckReason::NoRoute) {
             warn!(
                 "STUCK {entity:?} at {:?} {state:?} — no Pathfind/Path/NextPos",
                 pos.0
@@ -237,6 +281,74 @@ mod tests {
             pf_f.goal,
             UVec3::new(0, 0, 0),
             "fleeing goal should be nearest edge cell"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // stuck_reason
+    // -----------------------------------------------------------------------
+
+    fn no_pathing<'w, 's>() -> PathingItem<'w, 's> {
+        PathingItem {
+            failed: false,
+            pathfind: None,
+            path: None,
+            next_pos: None,
+        }
+    }
+
+    #[test]
+    fn stuck_reason_failed() {
+        let pathfind = Pathfind::new(UVec3::new(8, 8, 0));
+        let pathing = PathingItem {
+            failed: true,
+            pathfind: Some(&pathfind),
+            ..no_pathing()
+        };
+        assert_eq!(stuck_reason(&pathing, None), Some(StuckReason::Failed));
+    }
+
+    #[test]
+    fn stuck_reason_no_route() {
+        assert_eq!(
+            stuck_reason(&no_pathing(), None),
+            Some(StuckReason::NoRoute)
+        );
+    }
+
+    #[test]
+    fn stuck_reason_not_moving_needs_a_route_and_the_time() {
+        let next_pos = NextPos(UVec3::new(6, 5, 0));
+        let walking = PathingItem {
+            next_pos: Some(&next_pos),
+            ..no_pathing()
+        };
+        assert_eq!(stuck_reason(&walking, Some(0.5)), None);
+        assert_eq!(
+            stuck_reason(&walking, Some(NOT_MOVING_SECS)),
+            Some(StuckReason::NotMoving)
+        );
+        assert_eq!(stuck_reason(&walking, None), None, "time unknown");
+
+        // Waiting for bevy_northstar to find a path is not a route.
+        let pathfind = Pathfind::new(UVec3::new(8, 8, 0));
+        let empty_path = Path::new(Vec::new(), 0);
+        let waiting = PathingItem {
+            pathfind: Some(&pathfind),
+            path: Some(&empty_path),
+            ..no_pathing()
+        };
+        assert_eq!(stuck_reason(&waiting, Some(60.0)), None);
+
+        let path = Path::new(vec![UVec3::new(7, 5, 0)], 1);
+        let with_path = PathingItem {
+            pathfind: Some(&pathfind),
+            path: Some(&path),
+            ..no_pathing()
+        };
+        assert_eq!(
+            stuck_reason(&with_path, Some(60.0)),
+            Some(StuckReason::NotMoving)
         );
     }
 }
