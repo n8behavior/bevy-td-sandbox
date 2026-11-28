@@ -45,8 +45,8 @@ pub fn tick_reload(
 }
 
 /// Mortar's custom fire observer. Spawns the projectile (with Mortar's
-/// AoE payload) and inserts `Reloading` so the tower cannot fire again
-/// until the reload timer expires.
+/// AoE payload, scaled by the shot's effectiveness) and inserts `Reloading`
+/// so the tower cannot fire again until the reload timer expires.
 ///
 /// Mortars carry the `CustomFire` marker so `default_fire_observer` skips
 /// them and this observer takes over.
@@ -74,7 +74,7 @@ pub fn mortar_fire_observer(
         DamageSource::Tower(*id),
         trigger.damage,
         trigger.target,
-        aoe,
+        aoe.map(|aoe| aoe.payload(trigger.effectiveness)),
     );
     commands.entity(trigger.entity).insert(Reloading {
         timer: Timer::from_seconds(reload_secs.0, TimerMode::Once),

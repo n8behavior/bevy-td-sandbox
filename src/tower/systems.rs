@@ -181,7 +181,8 @@ pub(crate) fn magnetic_pull(
 }
 
 /// Spawn a projectile from `tower_tf` toward `target`. `source` names the
-/// firing tower; the projectile keeps it after the tower is gone.
+/// firing tower; the projectile keeps it after the tower is gone. `aoe` is
+/// the blast it carries, if any.
 pub(crate) fn spawn_projectile(
     commands: &mut Commands,
     visuals: &ProjectileVisuals,
@@ -189,7 +190,7 @@ pub(crate) fn spawn_projectile(
     source: DamageSource,
     damage: f32,
     target: Entity,
-    aoe: Option<&AoEOnHit>,
+    aoe: Option<AoEPayload>,
 ) {
     let mut proj = commands.spawn((
         Projectile {
@@ -209,10 +210,7 @@ pub(crate) fn spawn_projectile(
     ));
 
     if let Some(aoe) = aoe {
-        proj.insert(AoEPayload {
-            radius: aoe.radius,
-            damage: aoe.damage,
-        });
+        proj.insert(aoe);
     }
 }
 
@@ -296,6 +294,7 @@ pub fn turret_state_machine(
                     entity,
                     target,
                     damage: damage * eff,
+                    effectiveness: eff,
                 });
                 turret.cooldown.0.reset();
                 commands.trigger(TowerFired { entity });
@@ -305,10 +304,10 @@ pub fn turret_state_machine(
 }
 
 /// Default observer for `TowerWantsToFire`: spawns a standard projectile
-/// from the tower's `ProjectileVisuals`, copying the optional `AoEOnHit`
-/// payload and the tower's `TowerId` onto the projectile. Towers with the
-/// `CustomFire` marker are skipped; their own per-tower observers handle
-/// the spawn.
+/// from the tower's `ProjectileVisuals`, with the tower's `TowerId` and the
+/// optional `AoEOnHit` blast, its damage scaled by the shot's effectiveness.
+/// Towers with the `CustomFire` marker are skipped; their own per-tower
+/// observers handle the spawn.
 pub fn default_fire_observer(
     trigger: On<TowerWantsToFire>,
     mut commands: Commands,
@@ -327,7 +326,7 @@ pub fn default_fire_observer(
         DamageSource::Tower(*id),
         trigger.damage,
         trigger.target,
-        aoe,
+        aoe.map(|aoe| aoe.payload(trigger.effectiveness)),
     );
 }
 
