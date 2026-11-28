@@ -106,8 +106,12 @@ fmt:
 doc:
     cargo doc --open
 
-# Full CI check (runs format, clippy, and tests)
-ci: fmt-check clippy test
+# Test the release recipes in a scratch repository, with gh stubbed (no network)
+test-release:
+    tests/release.sh
+
+# Full CI check (runs format, clippy, tests, and the release test)
+ci: fmt-check clippy test test-release
 
 # Web dev build via Bevy CLI
 web:
@@ -121,15 +125,19 @@ web-release:
 web-serve:
     bevy run web --port 4000
 
-# Cut a release: BUMP is patch, minor, or major (re-run the same command to resume)
-release BUMP:
+# Release, step 1: open the pull request "Release vX.Y.Z"; BUMP is patch, minor, or major, ISSUE the release issue (re-run to resume)
+release BUMP ISSUE="":
     #!/usr/bin/env bash
     set -euo pipefail
     bump="{{BUMP}}"
+    issue="{{ISSUE}}"
     case "$bump" in
         patch|minor|major) ;;
-        *) echo "Usage: just release patch|minor|major"; exit 1 ;;
+        *) echo "Usage: just release patch|minor|major [ISSUE]"; exit 1 ;;
     esac
+    if ! [[ "$issue" =~ ^[0-9]*$ ]]; then
+        echo "Usage: just release patch|minor|major [ISSUE], where ISSUE is the number of the release issue"; exit 1
+    fi
     # Checked first: an unauthenticated gh would make every release look unpublished
     if ! gh auth status >/dev/null 2>&1; then
         echo "FAIL: gh is not logged in (run: gh auth login)"; exit 1
@@ -143,6 +151,8 @@ release BUMP:
             patch) echo "$major.$minor.$((patch + 1))" ;;
         esac
     }
+    # The last release may have been tagged on another machine
+    git fetch -q --tags origin
     current="$(grep '^version' Cargo.toml | head -1 | sed 's/.*"\(.*\)"/\1/')"
     if ! [[ "$current" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
         echo "FAIL: Cargo.toml version '$current' is not X.Y.Z"; exit 1
@@ -166,11 +176,64 @@ release BUMP:
         version="v$current"
         echo "=== Resuming $version ($previous + $bump) ==="
     fi
+    # The newest pull request "Release vX.Y.Z" tells how far a release got
+    prs="$(just _release-prs)"
+    IFS=$'\t' read -r number state title url merge_sha <<< "${prs%%$'\n'*}"
+    pr_version="${title#Release }"
+    case "$state" in
+        OPEN)
+            if [ "$pr_version" != "$version" ]; then
+                echo "FAIL: $title is in progress in #$number ($url): publish it first"; exit 1
+            fi
+            echo "[release] #$number \"$title\" is open: $url"
+            echo "Next: when it is merged, run: just release-publish"
+            exit 0 ;;
+        MERGED)
+            if ! gh release view "$pr_version" >/dev/null 2>&1; then
+                if [ "$pr_version" != "$version" ]; then
+                    echo "FAIL: $title (#$number) is merged but not published: run just release-publish"; exit 1
+                fi
+                just release-publish
+                echo ""
+                echo "=== $version released ==="
+                exit 0
+            fi ;;
+    esac
     just _release-prep "$version"
-    just _release-ship "$version"
-    just _release-publish "$version"
-    echo ""
-    echo "=== $version released ==="
+    just _release-ship "$version" "$issue"
+
+# Release, step 2: after the merge of "Release vX.Y.Z", tag its merge commit and publish the GitHub release (re-run to resume)
+release-publish:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if ! gh auth status >/dev/null 2>&1; then
+        echo "FAIL: gh is not logged in (run: gh auth login)"; exit 1
+    fi
+    prs="$(just _release-prs)"
+    IFS=$'\t' read -r number state title url merge_sha <<< "${prs%%$'\n'*}"
+    if [ -z "$number" ]; then
+        echo "[publish] FAIL: no pull request \"Release vX.Y.Z\" (open one with: just release patch|minor|major)"; exit 1
+    fi
+    version="${title#Release }"
+    if gh release view "$version" >/dev/null 2>&1; then
+        echo "[publish] $version is already released: nothing to publish."
+        exit 0
+    fi
+    if [ "$state" != "MERGED" ] || [ -z "$merge_sha" ]; then
+        echo "[publish] FAIL: #$number \"$title\" is not merged ($state): $url"
+        echo "          It merges once its checks and riff/verify pass. Then run just release-publish again."
+        exit 1
+    fi
+    just _release-publish "$version" "$merge_sha"
+
+# The pull requests "Release vX.Y.Z", newest first: number, state, title, URL and merge commit, tab-separated
+[private]
+_release-prs:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    gh pr list --base main --state all --limit 100 --json number,state,title,url,mergeCommit \
+        -q '.[] | select(.title | test("^Release v[0-9]+\\.[0-9]+\\.[0-9]+$"))
+            | [.number, .state, .title, .url, (.mergeCommit.oid // "")] | @tsv'
 
 # Prep: pre-flight checks, CI, version bump, changelog, editor, cargo fmt
 [private]
@@ -205,11 +268,18 @@ _release-prep VERSION:
     if git ls-remote --exit-code --tags origin "refs/tags/$version" >/dev/null; then
         echo "[prep] FAIL: tag $version already exists on origin"; exit 1
     fi
+    if git rev-parse -q --verify "refs/heads/release-$version" >/dev/null; then
+        echo "[prep] FAIL: branch release-$version already exists locally (git branch -D release-$version)"; exit 1
+    fi
+    if git ls-remote --exit-code --heads origin "refs/heads/release-$version" >/dev/null; then
+        echo "[prep] FAIL: branch release-$version already exists on origin (git push origin --delete release-$version)"; exit 1
+    fi
     echo "[prep] Pre-flight passed."
     echo "[prep] Running CI (this may take a minute)..."
-    if ! just ci > /tmp/release-ci.log 2>&1; then
-        echo "[prep] FAIL: CI failed. See /tmp/release-ci.log for details."
-        tail -20 /tmp/release-ci.log
+    ci_log="${TMPDIR:-/tmp}/release-ci.log"
+    if ! just ci > "$ci_log" 2>&1; then
+        echo "[prep] FAIL: CI failed. See $ci_log for details."
+        tail -20 "$ci_log"
         exit 1
     fi
     echo "[prep] CI passed."
@@ -232,48 +302,82 @@ _release-prep VERSION:
     cargo fmt --quiet
     echo "[prep] Done."
 
-# Ship: test gate, commit, tag, push
+# Ship: test gate, then commit on the branch release-vX.Y.Z, push it, and open its pull request (main stays as it is)
 [private]
-_release-ship VERSION:
+_release-ship VERSION ISSUE="":
     #!/usr/bin/env bash
     set -euo pipefail
     version="{{VERSION}}"
-    if git ls-remote --tags origin "$version" 2>/dev/null | grep -q "$version"; then
-        echo "[ship] Tag $version already on remote — skipping."
-        exit 0
+    issue="{{ISSUE}}"
+    branch="release-$version"
+    if [ "$(git branch --show-current)" = "$branch" ] && [ -z "$(git status --porcelain)" ]; then
+        echo "[ship] $branch is already committed — pushing."
+    else
+        if [ "$(git branch --show-current)" != "main" ]; then
+            echo "[ship] FAIL: on branch '$(git branch --show-current)', expected main with the bump, or $branch"; exit 1
+        fi
+        # Test gate
+        echo ""
+        echo "[ship] === Test before release ==="
+        echo "  Native:  just run       (in another terminal)"
+        echo "  Web:     just web-serve  (in another terminal)"
+        echo ""
+        read -p "Continue with release? [y/N] " answer
+        if [ "$answer" != "y" ] && [ "$answer" != "Y" ]; then
+            echo "[ship] Aborted. Changes are unstaged — review or discard with: git checkout -- ."
+            exit 1
+        fi
+        git switch -q -c "$branch"
+        git add CHANGELOG.md Cargo.toml Cargo.lock
+        git diff --cached --quiet || git commit -q -m "Release $version"
     fi
-    if git rev-parse "$version" >/dev/null 2>&1; then
-        echo "[ship] Tag $version exists locally but not pushed — pushing."
-        git push -q --follow-tags
-        echo "[ship] Pushed."
-        exit 0
-    fi
-    # Test gate
+    git push -q -u origin "$branch"
+    body="The version bump to $version and its changelog, from \`just release\`."
+    [ -z "$issue" ] || body="Closes #$issue"$'\n\n'"$body"
+    body+=$'\n\n'"After the merge, \`just release-publish\` tags the merge commit $version and publishes the GitHub release."
+    url="$(gh pr create --base main --head "$branch" --title "Release $version" --body "$body")"
+    commit="$(git rev-parse --short HEAD)"
+    git switch -q main
+    echo "[ship] Pushed $branch and opened its pull request; main is unchanged."
     echo ""
-    echo "[ship] === Test before release ==="
-    echo "  Native:  just run       (in another terminal)"
-    echo "  Web:     just web-serve  (in another terminal)"
-    echo ""
-    read -p "Continue with release? [y/N] " answer
-    if [ "$answer" != "y" ] && [ "$answer" != "Y" ]; then
-        echo "[ship] Aborted. Changes are unstaged — review or discard with: git checkout -- ."
-        exit 1
+    echo "=== Release $version: $url ==="
+    echo "Next: when its checks and riff/verify pass, it merges. Then run: just release-publish"
+    if [ -n "$issue" ]; then
+        echo "Ask riff to verify it:"
+        echo "  riff post --to repo=n8behavior/bevy-td-sandbox,lead=true \"verify request: issue-$issue, branch $branch, commit $commit\""
     fi
-    git add CHANGELOG.md Cargo.toml Cargo.lock
-    git diff --cached --quiet || git commit -q -m "Release $version"
-    git tag -a "$version" -m "Release $version"
-    git push -q --follow-tags
-    echo "[ship] Committed, tagged, and pushed."
 
-# Publish: wait for CI, create GitHub release
+# Publish: tag the merge commit of the release, wait for its CI, create the GitHub release
 [private]
-_release-publish VERSION:
+_release-publish VERSION SHA:
     #!/usr/bin/env bash
     set -euo pipefail
     version="{{VERSION}}"
+    sha="{{SHA}}"
     if gh release view "$version" >/dev/null 2>&1; then
         echo "[publish] Release $version already exists — skipping."
         exit 0
+    fi
+    # Tag only the merged release commit: on main, with the version in its Cargo.toml
+    git fetch -q --tags origin main
+    if ! git merge-base --is-ancestor "$sha" origin/main 2>/dev/null; then
+        echo "[publish] FAIL: the merge commit $sha is not on origin/main"; exit 1
+    fi
+    released="$(git show "$sha:Cargo.toml" | grep '^version' | head -1 | sed 's/.*"\(.*\)"/\1/')"
+    if [ "v$released" != "$version" ]; then
+        echo "[publish] FAIL: Cargo.toml at $sha has version $released, not ${version#v}"; exit 1
+    fi
+    if git rev-parse -q --verify "refs/tags/$version" >/dev/null; then
+        if [ "$(git rev-parse "$version^{commit}")" != "$sha" ]; then
+            echo "[publish] FAIL: tag $version exists, but not on the merge commit $sha"; exit 1
+        fi
+    else
+        git tag -a "$version" "$sha" -m "Release $version"
+        echo "[publish] Tagged the merge commit $sha as $version."
+    fi
+    if ! git ls-remote --exit-code --tags origin "refs/tags/$version" >/dev/null; then
+        git push -q origin "refs/tags/$version"
+        echo "[publish] Pushed the tag $version."
     fi
     # watch_run RUN_ID [LOG]: succeeds only if the run concluded with success.
     # gh run watch also exits non-zero on GitHub API errors (an HTTP 502 cut the
@@ -297,23 +401,22 @@ _release-publish VERSION:
         done
     }
     echo "[publish] Waiting for CI..."
-    tag_sha="$(git rev-parse "$version^{commit}")"
     # Wait for a non-cancelled CI run to appear
     run_id=""
     elapsed=0
     while [ -z "$run_id" ] && [ $elapsed -lt 120 ]; do
-        run_id="$(gh run list --commit "$tag_sha" --workflow CI \
+        run_id="$(gh run list --commit "$sha" --workflow CI \
             --json databaseId,conclusion \
             -q '[.[] | select(.conclusion != "cancelled")] | .[0].databaseId' \
             2>/dev/null || echo "")"
         [ -z "$run_id" ] || [ "$run_id" = "null" ] && run_id="" && sleep 5 && elapsed=$((elapsed + 5))
     done
     if [ -z "$run_id" ]; then
-        echo "[publish] FAIL: CI run not found after 120s"; exit 1
+        echo "[publish] FAIL: CI run of $sha not found after 120s (see: gh run list --commit $sha)"; exit 1
     fi
     echo "[publish] Watching CI run $run_id..."
     if ! watch_run "$run_id"; then
-        echo "[publish] FAIL: CI failed. Fix, then re-run the same just release command to finish $version"; exit 1
+        echo "[publish] FAIL: CI failed. Fix, then re-run just release-publish to finish $version"; exit 1
     fi
     echo "[publish] CI passed. Creating GitHub release..."
     gh release create "$version" \
@@ -334,10 +437,11 @@ _release-publish VERSION:
         echo "[publish] WARNING: Deploy workflow not found. Check manually: gh run list --limit 3"
         exit 0
     fi
+    deploy_log="${TMPDIR:-/tmp}/release-deploy-watch.log"
     echo "[publish] Watching deploy run $deploy_id..."
-    if ! watch_run "$deploy_id" /tmp/release-deploy-watch.log; then
-        echo "[publish] FAIL: Deploy failed. See /tmp/release-deploy-watch.log for details."
-        tail -20 /tmp/release-deploy-watch.log
+    if ! watch_run "$deploy_id" "$deploy_log"; then
+        echo "[publish] FAIL: Deploy failed. See $deploy_log for details."
+        tail -20 "$deploy_log"
         exit 1
     fi
     echo "[publish] Deploy complete — live on itch.io."
