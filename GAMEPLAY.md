@@ -10,7 +10,7 @@ Two game modes are available from the main menu:
 
 ## The Basics (Classic Mode)
 
-You start with **250 scrap** and a pile in the center of the map. Enemies spawn from the edges and path toward your pile. If they reach it, they **steal scrap and flee**. If your pile hits zero and there's no scrap left anywhere, it's game over.
+You start with **250 scrap** and a pile in the center of the map, which grows as you collect scrap (see [The Pile](#the-pile)). Enemies spawn from the edges and path toward your pile. If they reach it, they **steal scrap and flee**. If your pile hits zero and there's no scrap left anywhere, it's game over.
 
 The game alternates between two phases:
 
@@ -204,6 +204,29 @@ When killed, enemies drop scrap on the ground. Drops last **10 seconds** (they b
 
 If an enemy reaches your pile, it grabs scrap (up to its loot value) and runs for the nearest edge. Kill it before it escapes or that scrap is gone for good.
 
+## The Pile
+
+Your pile sits at the center of the map. It starts as one cell and grows with the junk you haul in, so it takes more ground as the run goes on. Build too close and the pile takes your towers; build too far out and your defenses are stretched.
+
+**What grows it:** your starting scrap plus every scrap drop you collect. Spending, sale refunds and theft don't change its size, so building never shrinks it and letting enemies steal never frees up space. The pile never shrinks.
+
+**How big it gets:** the pile is a circle with one cell of area for every 300 scrap taken in. It grows a whole ring at a time, and stops at radius 3:
+
+| Scrap taken in | Radius | Cells |
+|----------------|--------|-------|
+| Under 943 | 0 | 1 |
+| 943 | 1 | 5 |
+| 3,770 | 2 | 13 |
+| 8,483 | 3 (largest) | 29 |
+
+A Classic player who collects every drop reaches radius 1 after about wave 6, radius 2 after wave 12, and radius 3 near the end of the run. In Endless, which starts at 400 scrap, the first ring comes after 543 scrap collected. Terrain never spawns within 3 cells of the center, so the pile never covers terrain.
+
+**When it grows:** in Classic, only when a Building phase starts, so your maze never changes under a running wave. In Endless, as soon as the scrap taken in passes a step.
+
+**The preview:** in Classic during Building, and always in Endless, the cells the pile takes next are tinted a lighter pile color, and the HUD shows **Pile grows in N**: the scrap still to collect. Neither shows once the pile is at its largest.
+
+**Towers in its way:** you can't build on the pile. When the pile grows over a tower, working or rubble, the tower is sold for the normal refund (60% of total investment), as if you had right-clicked it.
+
 ## Economy Tips
 
 - Right-click a placed tower to sell it for **60% of total investment** — useful for reshaping your maze mid-game.
@@ -211,7 +234,7 @@ If an enemy reaches your pile, it grabs scrap (up to its loot value) and runs fo
 - Killing enemies is your only income — don't let drops expire.
 - Tower scrap collection auras pull nearby drops automatically. So does your pile, within 135 units of its center.
 - Scrap Magnets have 3x the collection range of other towers — great near kill zones.
-- Your pile shrinks visually as scrap decreases. If it empties, you lose.
+- The **Pile** number in the HUD is your scrap to spend. Spending it never shrinks the pile. If it empties, you lose.
 - Enemies that escape with stolen scrap permanently reduce your total economy.
 
 ## Map

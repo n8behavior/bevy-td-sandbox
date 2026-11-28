@@ -271,6 +271,7 @@ impl Plugin for TowerPlugin {
             .add_message::<upgrade::UpgradeApplied<upgrade::Magnet>>()
             .add_observer(systems::default_fire_observer)
             .add_observer(targeting::on_targeting_button_activate)
+            .add_observer(placement::sell_towers_under_pile)
             .add_observer(despawn_range_ring_on_rubble)
             .add_observer(despawn_aura_visual_on_rubble)
             .add_observer(despawn_magnet_aura_on_rubble)

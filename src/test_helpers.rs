@@ -21,7 +21,7 @@ use crate::enemy::runner::RunnerPlugin;
 use crate::enemy::shambler::ShamblerPlugin;
 use crate::enemy::spawn::spawn_from_blueprint;
 use crate::enemy::systems::{scale_health_on_spawn, scale_speed_on_spawn};
-use crate::pile::resources::{EdgeCells, PileScrap, PileState};
+use crate::pile::resources::{EdgeCells, PileGrowth, PileScrap, PileState};
 use crate::pile::systems::{compute_pile_cells, pile_radius};
 use crate::records::RecordsPlugin;
 use crate::states::{GameMode, GameState, PlayPhase};
@@ -157,33 +157,36 @@ pub fn test_grid_config() -> GridConfig {
     }
 }
 
-/// Initialize pile-related resources with a known scrap amount.
+/// Initialize pile-related resources as `init_pile` does with a starting
+/// scrap: the wallet and the growth total both hold `scrap`, and the pile's
+/// cells come from the growth total.
 pub fn insert_pile(app: &mut App, scrap: u32) {
     let config = test_grid_config();
     let center = config.center();
     let radius = pile_radius(scrap);
-    let cells = compute_pile_cells(center, radius, config.width, config.height);
+    let cells = compute_pile_cells(center, radius as f32, config.width, config.height);
 
     app.insert_resource(PileScrap { amount: scrap });
+    app.insert_resource(PileGrowth { total: scrap });
     app.insert_resource(PileState {
         cells,
         center,
-        radius_tiles: radius,
-        last_radius_int: radius as u32,
+        radius,
     });
     app.insert_resource(EdgeCells(Vec::new()));
     app.insert_resource(config);
 }
 
 /// Initialize pile resources with empty pile state (for manual control).
+/// The wallet and the growth total both hold `scrap`.
 pub fn insert_empty_pile(app: &mut App, scrap: u32, config: GridConfig) {
     let center = config.center();
     app.insert_resource(PileScrap { amount: scrap });
+    app.insert_resource(PileGrowth { total: scrap });
     app.insert_resource(PileState {
         cells: HashSet::new(),
         center,
-        radius_tiles: 0.0,
-        last_radius_int: 0,
+        radius: 0,
     });
     app.insert_resource(EdgeCells(Vec::new()));
     app.insert_resource(config);

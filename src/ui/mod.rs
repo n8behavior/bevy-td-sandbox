@@ -39,6 +39,7 @@ impl Plugin for UIPlugin {
                 Update,
                 (
                     hud::update_hud,
+                    hud::update_pile_growth_text,
                     hud::handle_hud_toggle_input,
                     tower_menu::highlight_selected_tower,
                     tower_menu::tint_palette_costs,

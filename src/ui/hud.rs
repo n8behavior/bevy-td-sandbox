@@ -2,7 +2,8 @@ use crate::common::constants::*;
 use crate::economy::components::ScrapDrop;
 use crate::endless::resources::EndlessSpawner;
 use crate::enemy::components::{Enemy, StolenScrap};
-use crate::pile::resources::PileScrap;
+use crate::pile::resources::{PileGrowth, PileScrap};
+use crate::pile::systems::{pile_grows_in, scrap_to_next_step};
 use crate::states::{GameMode, GameState, PlayPhase};
 use crate::wave::resources::WaveManager;
 use bevy::prelude::*;
@@ -74,6 +75,9 @@ pub fn on_toggle_hud(
 pub struct ScrapText;
 
 #[derive(Component)]
+pub struct PileGrowthText;
+
+#[derive(Component)]
 pub struct GroundScrapText;
 
 #[derive(Component)]
@@ -109,6 +113,15 @@ pub fn setup_hud(mut commands: Commands) {
                     ..default()
                 },
                 ScrapText,
+            ));
+            parent.spawn((
+                Text::new(""),
+                TextColor(PILE_PREVIEW_COLOR),
+                TextFont {
+                    font_size: FontSize::Px(18.0),
+                    ..default()
+                },
+                PileGrowthText,
             ));
             parent.spawn((
                 Text::new("Ground: 0"),
@@ -251,6 +264,25 @@ pub fn update_hud(
     }
 }
 
+/// Shows the scrap the pile still needs for its next growth step while the
+/// pile can grow (`pile_grows_in`): in Classic during Building, in Endless
+/// at any time. Empty otherwise, and at the cap.
+pub fn update_pile_growth_text(
+    growth: Res<PileGrowth>,
+    game_mode: Res<GameMode>,
+    phase: Option<Res<State<PlayPhase>>>,
+    mut texts: Query<&mut Text, With<PileGrowthText>>,
+) {
+    let to_next_step = if pile_grows_in(*game_mode, phase.as_deref().map(State::get)) {
+        scrap_to_next_step(growth.total)
+    } else {
+        None
+    };
+    for mut text in &mut texts {
+        **text = format_growth_text(to_next_step);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Pure formatting helpers (testable without ECS)
 // ---------------------------------------------------------------------------
@@ -258,6 +290,14 @@ pub fn update_hud(
 /// Formats the pile scrap display text (e.g. `"Pile: 250"`).
 pub(crate) fn format_pile_text(amount: u32) -> String {
     format!("Pile: {amount}")
+}
+
+/// Formats the scrap still needed for the pile's next growth step (e.g.
+/// `"Pile grows in 693"`), or nothing when no step is shown.
+pub(crate) fn format_growth_text(to_next_step: Option<u32>) -> String {
+    to_next_step
+        .map(|scrap| format!("Pile grows in {scrap}"))
+        .unwrap_or_default()
 }
 
 /// Formats the ground scrap total display text (e.g. `"Ground: 15"`).
@@ -317,6 +357,13 @@ mod tests {
         assert_eq!(format_pile_text(0), "Pile: 0");
         assert_eq!(format_pile_text(42), "Pile: 42");
         assert_eq!(format_pile_text(999_999), "Pile: 999999");
+    }
+
+    #[test]
+    fn growth_text_formats_scrap_to_next_step() {
+        assert_eq!(format_growth_text(Some(693)), "Pile grows in 693");
+        assert_eq!(format_growth_text(Some(1)), "Pile grows in 1");
+        assert_eq!(format_growth_text(None), "");
     }
 
     #[test]

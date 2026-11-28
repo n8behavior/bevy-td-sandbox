@@ -1,3 +1,4 @@
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy_northstar::prelude::*;
 
@@ -6,6 +7,7 @@ use crate::enemy::components::SpawnAnimation;
 use crate::grid::components::GridCell;
 use crate::grid::systems::{grid_to_world_cfg, world_to_grid};
 use crate::pathfinding::GridChanged;
+use crate::pile::events::PileGrew;
 use crate::pile::resources::{PileScrap, PileState};
 use crate::pile::spending::Spending;
 use crate::states::GameState;
@@ -384,27 +386,92 @@ pub struct SellText {
     pub timer: Timer,
 }
 
-/// Right-click a placed tower to sell it for 60% of its original cost.
-pub fn sell_tower(
-    mut commands: Commands,
-    mouse: Res<ButtonInput<MouseButton>>,
-    windows: Query<&Window>,
-    cameras: Query<(&Camera, &GlobalTransform)>,
+/// What selling a tower takes. Right-click sales ([`sell_tower`]) and the
+/// pile growing over a tower ([`sell_towers_under_pile`]) both sell with it.
+#[derive(SystemParam)]
+pub struct TowerSales<'w, 's> {
+    commands: Commands<'w, 's>,
     towers: Query<
+        'w,
+        's,
         (
-            Entity,
-            &GridCell,
-            &TowerCost,
-            Option<&BlocksNav>,
-            &TowerState,
+            &'static GridCell,
+            &'static TowerCost,
+            Has<BlocksNav>,
+            &'static TowerState,
         ),
         With<Tower>,
     >,
-    mut grid_query: Query<&mut OrdinalGrid>,
-    mut pile_scrap: ResMut<PileScrap>,
+    grid: Query<'w, 's, &'static mut OrdinalGrid>,
+    pile_scrap: ResMut<'w, PileScrap>,
+    inspected: ResMut<'w, InspectedTower>,
+    stats: Option<ResMut<'w, RunStats>>,
+    config: Res<'w, GridConfig>,
+}
+
+impl TowerSales<'_, '_> {
+    /// Sell a placed tower for 60% of its `TowerCost`: refund the wallet,
+    /// make its cell passable again if it blocked paths, stop inspecting
+    /// it, despawn it, trigger `GridChanged`, and float the refund over its
+    /// cell. Does nothing for an entity that is not a placed tower.
+    pub fn sell(&mut self, tower: Entity) {
+        let Ok((cell, cost, blocks_nav, state)) = self.towers.get(tower) else {
+            return;
+        };
+        if !state.is_placed() {
+            return;
+        }
+        let grid_pos = cell.coord;
+
+        let refund = super::upgrade::sell_refund(cost.0);
+        self.pile_scrap.amount += refund;
+
+        if let Some(stats) = self.stats.as_mut() {
+            stats.towers_sold += 1;
+        }
+
+        let cell_uvec = UVec3::new(grid_pos.x as u32, grid_pos.y as u32, 0);
+        let tower_world_pos = grid_to_world_cfg(cell_uvec, &self.config);
+
+        // Restore nav grid if this tower blocked pathing.
+        if blocks_nav && let Ok(mut grid) = self.grid.single_mut() {
+            grid.set_nav(cell_uvec, Nav::Passable(1));
+            grid.build();
+        }
+
+        // Clear inspection if this was the inspected tower.
+        if self.inspected.0 == Some(tower) {
+            self.inspected.0 = None;
+        }
+
+        debug!("tower sold at ({}, {})", grid_pos.x, grid_pos.y);
+        self.commands.entity(tower).despawn();
+        self.commands.trigger(GridChanged);
+
+        // Spawn floating refund text.
+        self.commands.spawn((
+            Text2d::new(format!("+{refund}")),
+            TextFont {
+                font_size: FontSize::Px(14.0),
+                ..default()
+            },
+            TextColor(Color::srgb(0.9, 0.8, 0.2)),
+            Transform::from_translation(tower_world_pos.extend(10.0)),
+            SellText {
+                timer: Timer::from_seconds(0.8, TimerMode::Once),
+            },
+        ));
+    }
+}
+
+/// Right-click a placed tower to sell it for 60% of its original cost.
+pub fn sell_tower(
+    mouse: Res<ButtonInput<MouseButton>>,
+    windows: Query<&Window>,
+    cameras: Query<(&Camera, &GlobalTransform)>,
+    towers: Query<(Entity, &GridCell, &TowerState), With<Tower>>,
     config: Res<GridConfig>,
-    mut inspected: ResMut<InspectedTower>,
-    mut stats: Option<ResMut<RunStats>>,
+    mut sales: TowerSales,
 ) {
     if !mouse.just_pressed(MouseButton::Right) {
         return;
@@ -425,53 +492,28 @@ pub fn sell_tower(
     };
 
     // Find a placed tower at this grid cell.
-    let Some((entity, _, cost, blocks_nav, _)) = towers
+    let Some((entity, _, _)) = towers
         .iter()
-        .find(|(_, gc, _, _, s)| s.is_placed() && gc.coord == grid_pos)
+        .find(|(_, gc, s)| s.is_placed() && gc.coord == grid_pos)
     else {
         return;
     };
 
-    let refund = super::upgrade::sell_refund(cost.0);
-    pile_scrap.amount += refund;
+    sales.sell(entity);
+}
 
-    if let Some(stats) = stats.as_mut() {
-        stats.towers_sold += 1;
+/// When the pile grows over placed towers (active or rubble), sell them for
+/// the normal refund.
+pub fn sell_towers_under_pile(
+    grew: On<PileGrew>,
+    towers: Query<(Entity, &GridCell), With<Tower>>,
+    mut sales: TowerSales,
+) {
+    for (entity, cell) in &towers {
+        if grew.cells.contains(&cell.coord.as_uvec2().extend(0)) {
+            sales.sell(entity);
+        }
     }
-
-    let cell_uvec = UVec3::new(grid_pos.x as u32, grid_pos.y as u32, 0);
-    let tower_world_pos = grid_to_world_cfg(cell_uvec, &config);
-
-    // Restore nav grid if this tower blocked pathing.
-    if blocks_nav.is_some()
-        && let Ok(mut grid) = grid_query.single_mut()
-    {
-        grid.set_nav(cell_uvec, Nav::Passable(1));
-        grid.build();
-    }
-
-    // Clear inspection if this was the inspected tower.
-    if inspected.0 == Some(entity) {
-        inspected.0 = None;
-    }
-
-    debug!("tower sold at ({}, {})", grid_pos.x, grid_pos.y);
-    commands.entity(entity).despawn();
-    commands.trigger(GridChanged);
-
-    // Spawn floating refund text.
-    commands.spawn((
-        Text2d::new(format!("+{refund}")),
-        TextFont {
-            font_size: FontSize::Px(14.0),
-            ..default()
-        },
-        TextColor(Color::srgb(0.9, 0.8, 0.2)),
-        Transform::from_translation(tower_world_pos.extend(10.0)),
-        SellText {
-            timer: Timer::from_seconds(0.8, TimerMode::Once),
-        },
-    ));
 }
 
 /// Animate sell text: rise upward, fade out, then despawn.

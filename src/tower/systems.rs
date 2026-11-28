@@ -8,7 +8,7 @@ use crate::common::math::{angle_to_dir, rotate_toward};
 use crate::economy::components::ScrapDrop;
 use crate::enemy::components::{Enemy, Health, SlowEffect};
 use crate::grid::systems::grid_to_world_cfg;
-use crate::pile::resources::{PileScrap, PileState};
+use crate::pile::resources::{PileGrowth, PileScrap, PileState};
 use crate::projectile::components::{AoEPayload, Projectile, TrailEmitter};
 use crate::records::DamageSource;
 use crate::stats::resources::RunStats;
@@ -399,10 +399,13 @@ pub fn rotate_towers_to_target(
 
 /// Pull scrap drops toward the nearest scrap collector in range; auto-collect on contact.
 /// Matches the pile, magnet tower, and mechanical towers with ScrapCollector.
+/// A collected drop adds its value to both the wallet and the pile's growth
+/// total: it is the only income.
 pub fn scrap_magnet_collect(
     collectors: Query<(&Transform, &ScrapCollector, Option<&TowerState>), Without<ScrapDrop>>,
     mut drops: Query<(Entity, &ScrapDrop, &mut Transform), Without<ScrapCollector>>,
     mut pile_scrap: ResMut<PileScrap>,
+    mut growth: ResMut<PileGrowth>,
     mut commands: Commands,
     time: Res<Time>,
     mut stats: Option<ResMut<RunStats>>,
@@ -428,6 +431,7 @@ pub fn scrap_magnet_collect(
         if let Some((col_pos, dist, range)) = best {
             if dist < MAGNET_COLLECT_RADIUS {
                 pile_scrap.amount += drop.value;
+                growth.total += drop.value;
                 if let Some(stats) = stats.as_mut() {
                     stats.scrap_collected += drop.value;
                 }

@@ -1,11 +1,13 @@
 //! Junk pile: the player's scrap stockpile at the grid center.
 //!
-//! `PileScrap` tracks the current amount; `update_pile_state` converts it to
-//! a circular cell footprint (`PileState`), and `update_pile_visuals` syncs
-//! grid cell sprites to match. The pile is also the wallet: a purchase asks
-//! [`spending::Spending`] what it may spend.
+//! `PileScrap` is the wallet: a purchase asks [`spending::Spending`] what it
+//! may spend. `PileGrowth` is the scrap the pile has taken in, which only
+//! goes up; `update_pile_state` converts it to a circular cell footprint
+//! (`PileState`) and triggers `PileGrew` with the cells it takes, and
+//! `update_pile_visuals` syncs grid cell sprites to match.
 
 pub mod components;
+pub mod events;
 pub mod resources;
 pub mod spending;
 pub mod systems;
@@ -18,7 +20,7 @@ use crate::common::constants::*;
 use crate::states::{GameMode, GameState};
 use crate::tower::components::{CollectionAuraRingConfig, ScrapCollector};
 
-use resources::{EdgeCells, PileScrap, PileState};
+use resources::{EdgeCells, PileGrowth, PileScrap, PileState};
 
 pub struct PilePlugin;
 
@@ -30,10 +32,18 @@ impl Plugin for PilePlugin {
         )
         .add_systems(
             Update,
-            // update_pile_state must run before update_pile_visuals
-            // so visuals always reflect the current pile cell set.
-            (systems::update_pile_state, systems::update_pile_visuals)
+            // update_pile_state runs after the scrap collected this frame,
+            // and before update_pile_visuals so visuals always reflect the
+            // current pile cell set. Both run before tower placement, so a
+            // click on the frame the pile grows sees the new cells and
+            // cannot place a tower on one.
+            (
+                systems::update_pile_state.run_if(systems::pile_can_grow),
+                systems::update_pile_visuals,
+            )
                 .chain()
+                .after(crate::tower::systems::scrap_magnet_collect)
+                .before(crate::tower::placement::update_placing_tower)
                 .run_if(in_state(GameState::Playing)),
         );
     }
@@ -47,16 +57,18 @@ pub fn init_pile(mut commands: Commands, config: Res<GridConfig>, game_mode: Res
     let center = config.center();
     let radius = systems::pile_radius(starting_scrap);
 
-    let cells = systems::compute_pile_cells(center, radius, config.width, config.height);
+    let cells = systems::compute_pile_cells(center, radius as f32, config.width, config.height);
 
     commands.insert_resource(PileScrap {
         amount: starting_scrap,
     });
+    commands.insert_resource(PileGrowth {
+        total: starting_scrap,
+    });
     commands.insert_resource(PileState {
         cells,
         center,
-        radius_tiles: radius,
-        last_radius_int: radius as u32,
+        radius,
     });
 
     // Compute edge cells once.

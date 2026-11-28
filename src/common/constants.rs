@@ -26,9 +26,13 @@ pub const PILE_COLLECTOR_RANGE: f32 = 135.0;
 /// Aura color shared by all scrap collectors (blue electromagnetic).
 pub const MAGNET_AURA_COLOR: Color = Color::srgba(0.15, 0.35, 0.7, 0.55);
 
-/// Tuning constant: how many scrap per tile of pile area.
-/// Higher = smaller pile for same scrap amount.
-pub const SCRAP_PER_TILE: f32 = 2000.0;
+/// Tuning constant: how much of the pile's growth total makes one tile of
+/// pile area. Higher = slower growth.
+pub const SCRAP_PER_TILE: f32 = 300.0;
+
+/// Largest pile radius in tiles (29 cells). Never more than
+/// `PILE_BUFFER_RADIUS`, so the pile never covers terrain.
+pub const PILE_MAX_RADIUS: u32 = 3;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub const WINDOWED_WIDTH: f32 = 1280.0;
@@ -56,6 +60,9 @@ pub const MAJOR_LINE_WIDTH: f32 = 1.5;
 /// Junk pile cell color.
 pub const PILE_COLOR: Color = Color::srgb(0.7, 0.55, 0.2);
 
+/// Color of the cells the pile takes at its next growth step.
+pub const PILE_PREVIEW_COLOR: Color = Color::srgb(0.78, 0.65, 0.42);
+
 /// Total terrain coverage fraction (~8% of eligible cells).
 pub const TERRAIN_COVERAGE: f32 = 0.08;
 
@@ -80,6 +87,7 @@ pub const PUDDLE_SLOW_FACTOR: f32 = 0.70;
 pub const RADIOACTIVE_DPS: f32 = 8.0;
 
 /// Buffer radius (in tiles) around pile center excluded from terrain generation.
+/// At least `PILE_MAX_RADIUS`: raise the two together.
 pub const PILE_BUFFER_RADIUS: i32 = 3;
 
 /// Base probability for a frontier cell to join a growing cluster.
