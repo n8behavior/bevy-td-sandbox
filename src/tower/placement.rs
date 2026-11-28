@@ -7,6 +7,7 @@ use crate::grid::components::GridCell;
 use crate::grid::systems::{grid_to_world_cfg, world_to_grid};
 use crate::pathfinding::GridChanged;
 use crate::pile::resources::{PileScrap, PileState};
+use crate::pile::spending::Spending;
 use crate::states::GameState;
 use crate::stats::resources::RunStats;
 
@@ -146,6 +147,7 @@ pub fn update_placing_tower(
     mut grid_query: Query<&mut OrdinalGrid>,
     pile_state: Res<PileState>,
     pile_scrap: Res<PileScrap>,
+    spending: Spending,
     selected: Res<SelectedTower>,
     registry: Res<TowerRegistry>,
     config: Res<GridConfig>,
@@ -192,7 +194,7 @@ pub fn update_placing_tower(
         .any(|(c, s)| s.is_placed() && c.coord == grid_pos);
     let is_terrain = terrain_cells.iter().any(|c| c.coord == grid_pos);
     let is_pile = pile_state.cells.contains(&cell_uvec);
-    let can_afford = pile_scrap.amount >= cost;
+    let can_afford = spending.can_afford(&pile_scrap, cost);
 
     let mut is_valid = is_cell_buildable(occupied, is_terrain, is_pile, can_afford);
 
@@ -261,6 +263,7 @@ pub fn confirm_tower_placement(
     range_rings: Query<Entity, With<RangeRing>>,
     mut grid_query: Query<&mut OrdinalGrid>,
     mut pile_scrap: ResMut<PileScrap>,
+    spending: Spending,
     mut selected: ResMut<SelectedTower>,
     registry: Res<TowerRegistry>,
     config: Res<GridConfig>,
@@ -289,6 +292,12 @@ pub fn confirm_tower_placement(
     let Some(blueprint) = registry.blueprints.get(idx) else {
         return;
     };
+
+    // The preview's validity already includes this check; the spend repeats
+    // it so that no placement can break the rule.
+    if !spending.can_afford(&pile_scrap, blueprint.cost) {
+        return;
+    }
 
     let world_pos = transform.translation.truncate();
     let Some(grid_pos) = world_to_grid(world_pos, &config) else {

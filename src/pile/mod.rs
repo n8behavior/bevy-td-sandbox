@@ -2,10 +2,12 @@
 //!
 //! `PileScrap` tracks the current amount; `update_pile_state` converts it to
 //! a circular cell footprint (`PileState`), and `update_pile_visuals` syncs
-//! grid cell sprites to match.
+//! grid cell sprites to match. The pile is also the wallet: a purchase asks
+//! [`spending::Spending`] what it may spend.
 
 pub mod components;
 pub mod resources;
+pub mod spending;
 pub mod systems;
 
 pub use systems::{compute_pile_cells, nearest_edge_cell, nearest_pile_cell, pile_radius};

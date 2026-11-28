@@ -1,4 +1,6 @@
 use crate::enemy::components::{Enemy, EnemyRegistry};
+use crate::pile::resources::PileScrap;
+use crate::pile::spending::Spending;
 use crate::states::{GameMode, GameState, PlayPhase};
 use crate::tower::components::{TargetingMode, TowerRegistry};
 use crate::tower::placement::SelectedTower;
@@ -10,10 +12,18 @@ use bevy::prelude::*;
 const LABEL_COLOR: Color = Color::srgb(0.95, 0.85, 0.5);
 const HINT_COLOR: Color = Color::srgb(0.7, 0.65, 0.5);
 const STAT_COLOR: Color = Color::srgb(0.6, 0.6, 0.55);
+/// The red of a cost that a purchase can't pay now, in the palette and the
+/// upgrade panel.
+pub const UNAFFORDABLE_COLOR: Color = Color::srgb(0.9, 0.3, 0.3);
 
 /// Index into the tower palette, stored on each tower-selection button.
 #[derive(Component)]
 pub struct TowerPaletteIndex(pub usize);
+
+/// The cost text of the palette entry at this index, shown in
+/// [`UNAFFORDABLE_COLOR`] while a placement can't pay it.
+#[derive(Component)]
+pub struct PaletteCost(pub usize);
 
 /// Marker for the wave preview panel (right side of screen).
 #[derive(Component)]
@@ -98,19 +108,30 @@ pub fn setup_tower_palette(
                         TowerPaletteIndex(i),
                     ))
                     .with_children(|btn| {
+                        let font = TextFont {
+                            font_size: FontSize::Px(14.0),
+                            ..default()
+                        };
                         btn.spawn((
-                            Text::new(format!(
-                                "{}: {}  {}${special}",
-                                i + 1,
-                                blueprint.name,
-                                blueprint.cost
-                            )),
+                            Text::new(format!("{}: {}  ", i + 1, blueprint.name)),
                             TextColor(blueprint.ui_color),
-                            TextFont {
-                                font_size: FontSize::Px(14.0),
-                                ..default()
-                            },
-                        ));
+                            font.clone(),
+                        ))
+                        .with_children(|text| {
+                            text.spawn((
+                                TextSpan::new(format!("{}$", blueprint.cost)),
+                                PaletteCost(i),
+                                TextColor(blueprint.ui_color),
+                                font.clone(),
+                            ));
+                            if !special.is_empty() {
+                                text.spawn((
+                                    TextSpan::new(special),
+                                    TextColor(blueprint.ui_color),
+                                    font,
+                                ));
+                            }
+                        });
                     });
             }
 
@@ -154,6 +175,27 @@ pub fn highlight_selected_tower(
         } else {
             *bg = BackgroundColor(Color::NONE);
         }
+    }
+}
+
+/// Show each palette cost in [`UNAFFORDABLE_COLOR`] while a placement can't
+/// pay it, and in the tower's color otherwise.
+pub fn tint_palette_costs(
+    registry: Res<TowerRegistry>,
+    pile_scrap: Res<PileScrap>,
+    spending: Spending,
+    mut costs: Query<(&PaletteCost, &mut TextColor)>,
+) {
+    for (cost, mut color) in &mut costs {
+        let Some(blueprint) = registry.blueprints.get(cost.0) else {
+            continue;
+        };
+        let target = if spending.can_afford(&pile_scrap, blueprint.cost) {
+            blueprint.ui_color
+        } else {
+            UNAFFORDABLE_COLOR
+        };
+        color.set_if_neq(TextColor(target));
     }
 }
 

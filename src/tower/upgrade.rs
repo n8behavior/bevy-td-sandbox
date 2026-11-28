@@ -11,8 +11,10 @@ use crate::common::constants::{GridConfig, TILE_SIZE};
 use crate::grid::components::GridCell;
 use crate::grid::systems::world_to_grid;
 use crate::pile::resources::PileScrap;
+use crate::pile::spending::Spending;
 use crate::shader::{CircleMaterial, CircleMesh};
 use crate::stats::resources::RunStats;
+use crate::ui::tower_menu::UNAFFORDABLE_COLOR;
 
 use crate::common::constants::{REPAIR_COST_FRAC, REPAIR_RUBBLE_COST_FRAC, TOWER_HP_TIER_MULT};
 
@@ -146,6 +148,7 @@ pub fn apply_track_upgrade<K: UpgradeKind>(
         With<Tower>,
     >,
     mut pile_scrap: ResMut<PileScrap>,
+    spending: Spending,
     mut run_stats: Option<ResMut<RunStats>>,
     mut writer: MessageWriter<UpgradeApplied<K>>,
 ) {
@@ -168,7 +171,7 @@ pub fn apply_track_upgrade<K: UpgradeKind>(
     }
 
     let ucost = K::cost(track.tier, base_cost.0);
-    if pile_scrap.amount < ucost {
+    if !spending.can_afford(&pile_scrap, ucost) {
         return;
     }
 
@@ -213,10 +216,12 @@ pub fn apply_track_upgrade<K: UpgradeKind>(
 /// of `order`. The render function receives full world access at sync time
 /// (queued via `Commands::queue`) so it can read any components on the
 /// `tower` entity and spawn UI rows as children of the `panel` entity.
+/// `spendable` is the scrap a purchase may spend now
+/// ([`Spending::spendable`]): a cost above it shows as unaffordable.
 #[derive(Clone, Copy)]
 pub struct PanelSection {
     pub order: i32,
-    pub render: fn(world: &mut World, panel: Entity, tower: Entity, pile_scrap: u32),
+    pub render: fn(world: &mut World, panel: Entity, tower: Entity, spendable: u32),
 }
 
 /// Resource-backed list of panel sections. Per-tower (or per-capability)
@@ -643,6 +648,7 @@ pub fn apply_repair(
         With<Tower>,
     >,
     mut pile_scrap: ResMut<PileScrap>,
+    spending: Spending,
     mut run_stats: Option<ResMut<RunStats>>,
 ) {
     if !keyboard.just_pressed(KeyCode::KeyR) {
@@ -675,7 +681,7 @@ pub fn apply_repair(
     let is_rubble = *tower_state == TowerState::Rubble;
     let repair_cost = repair_cost(base_cost.0, is_rubble);
 
-    if pile_scrap.amount < repair_cost {
+    if !spending.can_afford(&pile_scrap, repair_cost) {
         return;
     }
 
@@ -1096,7 +1102,7 @@ fn spawn_targeting_buttons_world(
 
 /// Targeting-mode label + button row. Renders only on towers with a
 /// `TargetingMode` component.
-fn render_targeting_section(world: &mut World, panel: Entity, tower: Entity, _pile_scrap: u32) {
+fn render_targeting_section(world: &mut World, panel: Entity, tower: Entity, _spendable: u32) {
     let Some(mode) = world.entity(tower).get::<TargetingMode>().copied() else {
         return;
     };
@@ -1112,7 +1118,7 @@ fn render_targeting_section(world: &mut World, panel: Entity, tower: Entity, _pi
 
 /// Magnet upgrade button. Towers with `UpgradeTrack<Magnet>` show the next
 /// upgrade cost; towers with a `ScrapCollector` but no track show MAX.
-fn render_magnet_section(world: &mut World, panel: Entity, tower: Entity, pile_scrap: u32) {
+fn render_magnet_section(world: &mut World, panel: Entity, tower: Entity, spendable: u32) {
     let entity_ref = world.entity(tower);
     let track_tier = entity_ref.get::<UpgradeTrack<Magnet>>().map(|t| t.tier);
     let has_collector = entity_ref.contains::<ScrapCollector>();
@@ -1121,10 +1127,10 @@ fn render_magnet_section(world: &mut World, panel: Entity, tower: Entity, pile_s
     let line = if let Some(tier) = track_tier {
         if tier < Magnet::MAX_TIER {
             let mcost = Magnet::cost(tier, base_cost);
-            let mcost_color = if pile_scrap >= mcost {
+            let mcost_color = if spendable >= mcost {
                 LABEL_COLOR
             } else {
-                Color::srgb(0.9, 0.3, 0.3)
+                UNAFFORDABLE_COLOR
             };
             Some((format!("[M] Magnet: ${mcost}"), mcost_color))
         } else {
@@ -1143,7 +1149,7 @@ fn render_magnet_section(world: &mut World, panel: Entity, tower: Entity, pile_s
 
 /// Repair button. Renders only on towers with a `TowerHealth` that is below
 /// max. Cost depends on whether the tower is rubble or merely damaged.
-fn render_repair_section(world: &mut World, panel: Entity, tower: Entity, pile_scrap: u32) {
+fn render_repair_section(world: &mut World, panel: Entity, tower: Entity, spendable: u32) {
     let entity_ref = world.entity(tower);
     let Some(health) = entity_ref.get::<TowerHealth>() else {
         return;
@@ -1160,10 +1166,10 @@ fn render_repair_section(world: &mut World, panel: Entity, tower: Entity, pile_s
 
     let is_rubble = tower_state == TowerState::Rubble;
     let rcost = repair_cost(base_cost, is_rubble);
-    let repair_color = if pile_scrap >= rcost {
+    let repair_color = if spendable >= rcost {
         LABEL_COLOR
     } else {
-        Color::srgb(0.9, 0.3, 0.3)
+        UNAFFORDABLE_COLOR
     };
     spawn_text_line_world(
         world,
@@ -1176,7 +1182,7 @@ fn render_repair_section(world: &mut World, panel: Entity, tower: Entity, pile_s
 
 /// Sell hint, shown on every placed tower. Reads `TowerCost` for the refund
 /// amount.
-fn render_sell_section(world: &mut World, panel: Entity, tower: Entity, _pile_scrap: u32) {
+fn render_sell_section(world: &mut World, panel: Entity, tower: Entity, _spendable: u32) {
     let Some(cost) = world.entity(tower).get::<TowerCost>().map(|c| c.0) else {
         return;
     };
@@ -1235,6 +1241,7 @@ pub fn update_upgrade_panel(
     panel_stats_check: Query<(), (With<Tower>, Changed<PanelStats>)>,
     mut panel_query: Query<(Entity, &mut Visibility), With<UpgradePanel>>,
     pile_scrap: Res<PileScrap>,
+    spending: Spending,
 ) {
     let Ok((panel_entity, mut vis)) = panel_query.single_mut() else {
         return;
@@ -1242,7 +1249,11 @@ pub fn update_upgrade_panel(
 
     // Rebuild when something relevant changes.
     let panel_stats_changed = inspected.0.is_some_and(|e| panel_stats_check.contains(e));
-    if !panel_stats_changed && !inspected.is_changed() && !pile_scrap.is_changed() {
+    if !panel_stats_changed
+        && !inspected.is_changed()
+        && !pile_scrap.is_changed()
+        && !spending.is_changed()
+    {
         return;
     }
 
@@ -1266,7 +1277,7 @@ pub fn update_upgrade_panel(
     commands.entity(panel_entity).despawn_related::<Children>();
 
     // Capture the data the deferred section pass will need.
-    let pile_amount = pile_scrap.amount;
+    let spendable = spending.spendable(&pile_scrap);
     let tower = entity;
 
     commands.entity(panel_entity).with_children(|parent| {
@@ -1315,10 +1326,10 @@ pub fn update_upgrade_panel(
             }
 
             let ucost = Primary::cost(tier.tier, base_cost.0);
-            let cost_color = if pile_amount >= ucost {
+            let cost_color = if spendable >= ucost {
                 LABEL_COLOR
             } else {
-                Color::srgb(0.9, 0.3, 0.3)
+                UNAFFORDABLE_COLOR
             };
             spawn_text_line(parent, format!("[U] Upgrade: ${ucost}"), cost_color, 13.0);
         } else {
@@ -1332,7 +1343,7 @@ pub fn update_upgrade_panel(
     commands.queue(move |world: &mut World| {
         let sections: Vec<PanelSection> = world.resource::<PanelSections>().sections.clone();
         for section in &sections {
-            (section.render)(world, panel_entity, tower, pile_amount);
+            (section.render)(world, panel_entity, tower, spendable);
         }
         spawn_text_line_world(world, panel_entity, "[ESC] Close", HINT_COLOR, 11.0);
     });
