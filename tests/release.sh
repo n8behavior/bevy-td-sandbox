@@ -186,7 +186,13 @@ mark_merged() {
 setup
 main_before="$(origin_sha main)"
 
-step $'y\n' release minor 130
+# The release issue is a number that is no issue or pull request of this
+# repository. GitHub reads "Closes #N" in a commit message on main as a
+# closing keyword, even in quoted test output, so a real number here
+# would close that issue or pull request when a message quotes it (#137).
+issue=999999
+
+step $'y\n' release minor "$issue"
 expect "it succeeds" [ "$code" = 0 ]
 expect "it runs just ci first" called '^just ci$'
 expect "origin main is unchanged" [ "$(origin_sha main)" = "$main_before" ]
@@ -200,11 +206,11 @@ expect "the branch adds the changelog section" origin_has release-v0.7.0 CHANGEL
 expect "the changelog lists the commit since v0.6.0" origin_has release-v0.7.0 CHANGELOG.md '- Later work (#3)'
 expect "it opens the pull request \"Release v0.7.0\" into main" \
     called '^gh pr create --base main --head release-v0.7.0 --title Release v0.7.0 --body '
-expect "the pull request closes the release issue" [ "$(head -1 "$state/pr-1.body")" = "Closes #130" ]
+expect "the pull request closes the release issue" [ "$(head -1 "$state/pr-1.body")" = "Closes #$issue" ]
 expect "it tags nothing" no_tag v0.7.0
 expect "it creates no GitHub release" not_called '^gh release create'
 expect "it names the next step" says "Then run: just release-publish"
-expect "it gives the riff verify request" says '"verify request: issue-130, branch release-v0.7.0, commit '
+expect "it gives the riff verify request" says "\"verify request: issue-$issue, branch release-v0.7.0, commit "
 
 step "" release minor
 expect "a re-run succeeds" [ "$code" = 0 ]
