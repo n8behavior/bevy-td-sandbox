@@ -1,2 +1,9 @@
 [session]
 image = "ghcr.io/n8behavior/bevy-td-sandbox-session@sha256:8bb9b7a175bc4e24c5714bfc12c1f1e957e3eb30c1a8bfd861099419a0159e5e"
+sources = ["crates.io", "index.crates.io", "static.crates.io"]
+
+[session.env]
+CARGO_HOME = "$HOME/.cargo"
+
+[session.volumes]
+bevy-td-sandbox-cargo = "$HOME/.cargo"
