@@ -131,7 +131,7 @@ impl TowerRecord {
             repairs_spent: self.repairs_spent.saturating_sub(start.repairs_spent),
             returned: self.returned.saturating_sub(start.returned),
             refund: self.refund.saturating_sub(start.refund),
-            kills: self.kills.saturating_sub(start.kills),
+            kill_points: self.kill_points - start.kill_points,
             damage_dealt: self.damage_dealt - start.damage_dealt,
             damage_taken: self.damage_taken - start.damage_taken,
             slow_secs: self.slow_secs - start.slow_secs,
@@ -512,6 +512,7 @@ mod tests {
             enemy: Entity::PLACEHOLDER,
             kind: Some("Runner"),
             killer: Some(DamageSource::Tower(gun)),
+            shares: vec![(DamageSource::Tower(gun), 0.75)],
             loot: 10,
         };
         let attack = TowerDamaged {
@@ -546,7 +547,7 @@ mod tests {
         assert_eq!(delta.invested, 50);
         assert_eq!(delta.repairs_spent, 30);
         assert_eq!(delta.returned, 15);
-        assert_eq!(delta.kills, 1);
+        assert_eq!(delta.kill_points, 0.75);
         assert_eq!(delta.damage_dealt, 12.0);
         assert_eq!(delta.damage_taken, 20.0);
         assert_eq!(delta.slow_secs, 1.5);

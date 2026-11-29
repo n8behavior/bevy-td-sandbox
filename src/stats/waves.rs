@@ -332,6 +332,7 @@ mod tests {
                 enemy: Entity::PLACEHOLDER,
                 kind: Some(kind),
                 killer: None,
+                shares: Vec::new(),
                 loot: 10,
             });
         }
