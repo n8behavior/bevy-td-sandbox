@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.8.0
+
+- Stats phase 1: per-tower records and a stats section in the tower panel (#146)
+- Raiders hunt towers: a wave enemy that attacks the maze itself (#145)
+- Diagnostics: per-wave summaries of enemies, pathfinding failures, stuck enemies and towers (#144)
+- Tuning data, part 3: shared tower rules (upgrade tiers, HP, repair, sell) in RON files (#143)
+- End the release pull request with its Issue and Milestone trailers (#142)
+
+
 ## v0.7.0
 
 - Tuning data, part 2: tower stats in RON files that reload while the game runs (#133)
