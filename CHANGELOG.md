@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.7.0
+
+- Tuning data, part 2: tower stats in RON files that reload while the game runs (#133)
+- Give each tower, enemy and projectile its own shape (#129)
+- Credit kills, scrap pickups, scrap theft and damage to towers (#131)
+- Grow the pile from the scrap collected, not from the wallet (#126)
+- Keep the last scrap in the pile while a Classic wave runs (#128)
+- Use 999999 as the release issue of the release test and its docs (#138)
+- Build Windows, Mac and Linux releases next to the web build (#135)
+- Weaken a damaged tower's AoE blast, and fix two GAMEPLAY.md mismatches (#125)
+- Skip the empty unit-test binary of src/main.rs (#136)
+- Dev mode: Show pathing (F2) draws each enemy's traveled and remaining route (#130)
+- Release through a pull request: just release opens it, just release-publish tags its merge (#127)
+- Keep only line tables of debug info in the builds of riff sessions (#132)
+- Document that Chain Lightning pierces Boss armor, and pin it with a test (#124)
+- Give each session a writable cargo home on a shared volume (#122)
+
+
 ## v0.6.0
 
 - Credit every point of enemy damage to its source, with projectile hits through observers (#113)
