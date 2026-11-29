@@ -5,7 +5,7 @@ use std::time::Duration;
 use bevy::prelude::*;
 
 use crate::common::constants::GridConfig;
-use crate::enemy::components::{Enemy, EnemyName, Health, LastDamagedBy};
+use crate::enemy::components::{DamageLedger, Enemy, EnemyName, Health, LastDamagedBy};
 use crate::enemy::damage::damage_enemy;
 use crate::enemy::systems::start_damage_flash;
 use crate::grid::systems::grid_to_world_cfg;
@@ -51,6 +51,7 @@ pub fn chain_lightning_fire(
             &Transform,
             Option<&EnemyName>,
             &mut LastDamagedBy,
+            &mut DamageLedger,
         ),
         With<Enemy>,
     >,
@@ -88,7 +89,7 @@ pub fn chain_lightning_fire(
         let Some(first_target) = best_target_from(
             enemies
                 .iter()
-                .map(|(e, h, tf, _, _)| (e, tf.translation.truncate(), h.current)),
+                .map(|(e, h, tf, _, _, _)| (e, tf.translation.truncate(), h.current)),
             tower_pos,
             chain.primary_range.0,
             mode,
@@ -107,7 +108,7 @@ pub fn chain_lightning_fire(
         let mut hit_set = vec![first_target];
         let mut current_damage = chain.damage.0 * eff;
 
-        if let Ok((_, _, tf, _, _)) = enemies.get(first_target) {
+        if let Ok((_, _, tf, _, _, _)) = enemies.get(first_target) {
             let pos = tf.translation.truncate();
             chain_targets.push((first_target, pos, current_damage));
 
@@ -121,7 +122,7 @@ pub fn chain_lightning_fire(
 
                 // Find nearest unhit enemy within arc range.
                 let mut best: Option<(Entity, Vec2, f32)> = None;
-                for (e, _, tf, _, _) in enemies.iter() {
+                for (e, _, tf, _, _, _) in enemies.iter() {
                     if hit_set.contains(&e) {
                         continue;
                     }
@@ -146,13 +147,16 @@ pub fn chain_lightning_fire(
         let mut prev_pos = tower_pos;
 
         for &(entity, pos, damage) in &chain_targets {
-            if let Ok((_, mut health, _, name, mut last_damaged_by)) = enemies.get_mut(entity) {
+            if let Ok((_, mut health, _, name, mut last_damaged_by, mut ledger)) =
+                enemies.get_mut(entity)
+            {
                 // Chain Lightning pierces armor, by design (#104).
                 damage_enemy(
                     entity,
                     name.map(|n| n.0),
                     &mut health,
                     &mut last_damaged_by,
+                    &mut ledger,
                     None,
                     damage,
                     DamageSource::Tower(*tower_id),

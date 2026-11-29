@@ -254,7 +254,8 @@ pub fn enemy_escaped(
 /// Mark enemies with zero health as dying. Triggers `EnemyDied` (an
 /// `EntityEvent`) — observers query the dying entity for whatever they
 /// need (loot, position, sprite color, capability components) — and
-/// writes an `EnemyKilled` record that names the killing blow's source.
+/// writes an `EnemyKilled` record that names the killing blow's source and
+/// the shares of the enemy's `DamageLedger`.
 pub fn check_enemy_death(
     mut commands: Commands,
     enemies: Query<
@@ -262,6 +263,7 @@ pub fn check_enemy_death(
             Entity,
             &Health,
             &LastDamagedBy,
+            &DamageLedger,
             Option<&EnemyName>,
             Option<&LootValue>,
             Option<&StolenScrap>,
@@ -270,12 +272,13 @@ pub fn check_enemy_death(
     >,
     mut records: MessageWriter<EnemyKilled>,
 ) {
-    for (entity, health, last_damaged_by, name, loot, stolen) in &enemies {
+    for (entity, health, last_damaged_by, ledger, name, loot, stolen) in &enemies {
         if health.current <= 0.0 {
             records.write(EnemyKilled {
                 enemy: entity,
                 kind: name.map(|n| n.0),
                 killer: last_damaged_by.0,
+                shares: ledger.shares(),
                 loot: compute_scrap_value(loot.map_or(0, |l| l.0), stolen.map_or(0, |s| s.0)),
             });
             commands.trigger(EnemyDied { entity });

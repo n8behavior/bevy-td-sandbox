@@ -198,17 +198,18 @@ For **Chain Lightning**, the targeting mode determines which enemy gets hit firs
 The panel of an inspected tower also shows what the tower has done in this run, in three lines below its upgrade line:
 
 ```
-KILLS 12  DMG 840  TAKEN 60
+KILLS 12.4  DMG 840  TAKEN 60
 COST 150  RETURN 95  NET -55
 PAID OFF: wave 7
 ```
 
-- **KILLS** counts the enemies the tower gave the killing blow. **DMG** is the health it took from enemies, after armor, and not the damage past their last HP.
+- **KILLS** are kill points, with one decimal. Each kill is worth 1 point, shared between everything that damaged the enemy, by the health each one took from it. A tower that dealt 50 of a 200 HP enemy's damage gets 0.25, whichever tower gave the killing blow. A Boss regenerates, so its towers deal more than its HP; the points of a Boss kill still add up to 1. Damage from radioactive terrain keeps its share, and no tower gets it. Slowing an enemy earns no points.
+- **DMG** is the health the tower took from enemies, after armor, and not the damage past their last HP.
 - **TAKEN** is the damage enemies did to the tower. The Tar Pit has no HP, so it shows no TAKEN.
 - The Tar Pit and the Scrap Magnet show **SLOWED** in place of KILLS and DMG: the time enemies spent inside their slow aura while the tower worked. Two enemies inside for 1s count 2s. Rubble slows nothing, so it adds no time.
 - **COST** is everything spent on the tower: its placement, each upgrade (U, M and L), and each repair.
 - **RETURN** is the scrap that reached your pile because of the tower:
-  - the drops of its kills, whoever picks them up: your pile, this tower or another tower
+  - the drops of the enemies it gave the killing blow, whoever picks them up: your pile, this tower or another tower
   - the drops of other towers' kills that this tower picked up
 
   A drop that the tower killed and picked up itself counts once. A drop that expires counts for no tower. A sale adds the refund to the tower's return.

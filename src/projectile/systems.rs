@@ -3,7 +3,9 @@ use bevy::prelude::*;
 use bevy::sprite_render::MeshMaterial2d;
 
 use crate::camera::components::ScreenShake;
-use crate::enemy::components::{AoEBurst, Armor, Enemy, EnemyName, Health, LastDamagedBy};
+use crate::enemy::components::{
+    AoEBurst, Armor, DamageLedger, Enemy, EnemyName, Health, LastDamagedBy,
+};
 use crate::enemy::damage::damage_enemy;
 use crate::enemy::systems::start_damage_flash;
 use crate::particles::systems::spawn_impact_particles;
@@ -139,6 +141,7 @@ pub fn on_projectile_hit_damage(
         (
             &mut Health,
             &mut LastDamagedBy,
+            &mut DamageLedger,
             Option<&Armor>,
             Option<&EnemyName>,
         ),
@@ -146,7 +149,9 @@ pub fn on_projectile_hit_damage(
     >,
     mut records: MessageWriter<DamageDealt>,
 ) {
-    let Ok((mut health, mut last_damaged_by, armor, name)) = enemies.get_mut(hit.entity) else {
+    let Ok((mut health, mut last_damaged_by, mut ledger, armor, name)) =
+        enemies.get_mut(hit.entity)
+    else {
         return;
     };
     damage_enemy(
@@ -154,6 +159,7 @@ pub fn on_projectile_hit_damage(
         name.map(|n| n.0),
         &mut health,
         &mut last_damaged_by,
+        &mut ledger,
         armor.map(|a| a.reduction),
         hit.damage,
         hit.source,
@@ -172,6 +178,7 @@ pub fn on_projectile_hit_splash(
             Entity,
             &mut Health,
             &mut LastDamagedBy,
+            &mut DamageLedger,
             &Transform,
             Option<&Armor>,
             Option<&EnemyName>,
@@ -183,7 +190,7 @@ pub fn on_projectile_hit_splash(
     let Some(aoe) = hit.aoe else {
         return;
     };
-    for (entity, mut health, mut last_damaged_by, tf, armor, name) in &mut enemies {
+    for (entity, mut health, mut last_damaged_by, mut ledger, tf, armor, name) in &mut enemies {
         if entity == hit.entity {
             continue;
         }
@@ -196,6 +203,7 @@ pub fn on_projectile_hit_splash(
             name.map(|n| n.0),
             &mut health,
             &mut last_damaged_by,
+            &mut ledger,
             armor.map(|a| a.reduction),
             aoe.damage * aoe_falloff(dist, aoe.radius),
             hit.source,

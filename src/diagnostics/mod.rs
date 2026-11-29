@@ -199,6 +199,7 @@ mod tests {
             enemy,
             kind: Some(kind),
             killer: Some(killer),
+            shares: vec![(killer, 1.0)],
             loot: 5,
         });
         app.world_mut().entity_mut(enemy).remove::<Enemy>();
