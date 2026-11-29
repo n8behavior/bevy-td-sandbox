@@ -15,10 +15,9 @@ use crate::states::GameState;
 use crate::stats::resources::RunStats;
 
 use crate::terrain::components::Terrain;
-use crate::tuning::Tuned;
 
 use super::components::*;
-use super::tuning::TowerRules;
+use super::tuning::TowerTypeRules;
 use super::upgrade::InspectedTower;
 
 /// Tracks the currently selected tower blueprint index and placing entity.
@@ -403,6 +402,7 @@ pub struct TowerSales<'w, 's> {
             Has<BlocksNav>,
             &'static TowerState,
             &'static TowerId,
+            Option<&'static TowerName>,
         ),
         With<Tower>,
     >,
@@ -412,18 +412,19 @@ pub struct TowerSales<'w, 's> {
     stats: Option<ResMut<'w, RunStats>>,
     config: Res<'w, GridConfig>,
     records: MessageWriter<'w, TowerSold>,
-    rules: Res<'w, Tuned<TowerRules>>,
+    rules: Res<'w, TowerTypeRules>,
 }
 
 impl TowerSales<'_, '_> {
-    /// Sell a placed tower for `TowerRules::sell_refund_percent` of its
-    /// `TowerCost`: refund the wallet, write a `TowerSold` record with its
-    /// `TowerId`, make its cell passable again if it blocked paths, stop
+    /// Sell a placed tower for `TowerRules::sell_refund_percent` (of its
+    /// type) of its `TowerCost`: refund the wallet, write a `TowerSold`
+    /// record with its `TowerId`, make its cell passable again if it
+    /// blocked paths, stop
     /// inspecting it, despawn it, trigger `GridChanged`, and float the
     /// refund over its cell. Does nothing for an entity that is not a
     /// placed tower.
     pub fn sell(&mut self, tower: Entity) {
-        let Ok((cell, cost, blocks_nav, state, id)) = self.towers.get(tower) else {
+        let Ok((cell, cost, blocks_nav, state, id, name)) = self.towers.get(tower) else {
             return;
         };
         if !state.is_placed() {
@@ -431,7 +432,7 @@ impl TowerSales<'_, '_> {
         }
         let grid_pos = cell.coord;
 
-        let refund = super::upgrade::sell_refund(&self.rules.0, cost.0);
+        let refund = super::upgrade::sell_refund(self.rules.of_tower(name), cost.0);
         self.pile_scrap.amount += refund;
         self.records.write(TowerSold { tower: *id, refund });
 

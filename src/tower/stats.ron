@@ -9,6 +9,13 @@
 // placed before the change ends between the old curve and the new one,
 // so place a new tower to judge a curve. `hp_per_cost` is read when a
 // tower is spawned: a change applies to towers placed after it.
+//
+// A tower type's own stats.ron can override any table or rate here for
+// that type alone, in a `rules` field. A table that it sets replaces this
+// one whole; the others still come from here. In scrap_gun/stats.ron:
+//     rules: (
+//         pickup: ( costs: [30, 60, 90] ),
+//     ),
 (
     primary: ( // the tier upgrade (U key), tiers 0 to 2
         cost_mult: [1.0, 1.5], // cost of each upgrade, times the tower's base cost

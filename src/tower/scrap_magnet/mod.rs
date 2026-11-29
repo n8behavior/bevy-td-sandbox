@@ -7,7 +7,9 @@ use crate::common::constants::COLLECTION_AURA_COLOR;
 use crate::common::shapes::Shape;
 use crate::states::{GameState, PlayPhase};
 use crate::tower::components::*;
-use crate::tower::tuning::{SlowStats, TowerRules, TowerStats, TowerStatsPlugin, require_cost};
+use crate::tower::tuning::{
+    SlowStats, TowerRulesOverride, TowerStats, TowerStatsPlugin, TowerTypeRules, require_cost,
+};
 use crate::tower::upgrade::{Primary, UpgradeTrack};
 use crate::tuning::{Tuned, TuningData, embedded_tuning, require_positive};
 
@@ -29,11 +31,16 @@ pub struct ScrapMagnetStats {
     pub range: f32,
     pub slow: SlowStats,
     pub pull_speed: f32,
+    /// The type's overrides of the shared rules of `src/tower/stats.ron`:
+    /// none unless the file has `rules`.
+    #[serde(default)]
+    pub rules: TowerRulesOverride,
 }
 
 impl TuningData for ScrapMagnetStats {
     fn validate(&self) -> Result<(), String> {
         require_cost(self.cost)?;
+        self.rules.validate()?;
         require_positive("range", self.range)?;
         self.slow.validate()?;
         require_positive("pull_speed", self.pull_speed)
@@ -45,6 +52,10 @@ impl TowerStats for ScrapMagnetStats {
 
     fn cost(&self) -> u32 {
         self.cost
+    }
+
+    fn rules(&self) -> &TowerRulesOverride {
+        &self.rules
     }
 }
 
@@ -86,8 +97,10 @@ fn register(mut registry: ResMut<TowerRegistry>, stats: Res<Tuned<ScrapMagnetSta
             // `stats.ron` shows on the next spawn.
             cmds.queue(|mut entity: EntityWorldMut| {
                 let stats = entity.resource::<Tuned<ScrapMagnetStats>>().0.clone();
-                let health =
-                    TowerHealth::for_cost(stats.cost, &entity.resource::<Tuned<TowerRules>>().0);
+                let rules = entity
+                    .resource::<TowerTypeRules>()
+                    .of(ScrapMagnetStats::NAME);
+                let health = TowerHealth::for_cost(stats.cost, rules);
                 entity.insert((
                     ScrapMagnet {
                         pull_speed: stats.pull_speed,

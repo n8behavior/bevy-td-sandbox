@@ -8,7 +8,9 @@ use crate::common::constants::COLLECTION_AURA_COLOR;
 use crate::common::shapes::Shape;
 use crate::tower::components::*;
 use crate::tower::events::TowerFired;
-use crate::tower::tuning::{TowerRules, TowerStats, TowerStatsPlugin, require_cost};
+use crate::tower::tuning::{
+    TowerRulesOverride, TowerStats, TowerStatsPlugin, TowerTypeRules, require_cost,
+};
 use crate::tower::upgrade::{Pickup, Primary, UpgradeTrack};
 use crate::tuning::{Tuned, TuningData, embedded_tuning, require_positive};
 
@@ -30,11 +32,16 @@ pub struct ScrapGunStats {
     pub aim_tolerance: f32,
     pub collect_range: f32,
     pub projectile_speed: f32,
+    /// The type's overrides of the shared rules of `src/tower/stats.ron`:
+    /// none unless the file has `rules`.
+    #[serde(default)]
+    pub rules: TowerRulesOverride,
 }
 
 impl TuningData for ScrapGunStats {
     fn validate(&self) -> Result<(), String> {
         require_cost(self.cost)?;
+        self.rules.validate()?;
         require_positive("range", self.range)?;
         require_positive("cooldown", self.cooldown)?;
         require_positive("aim_tolerance", self.aim_tolerance)?;
@@ -48,6 +55,10 @@ impl TowerStats for ScrapGunStats {
 
     fn cost(&self) -> u32 {
         self.cost
+    }
+
+    fn rules(&self) -> &TowerRulesOverride {
+        &self.rules
     }
 }
 
@@ -109,8 +120,8 @@ fn register(mut registry: ResMut<TowerRegistry>, stats: Res<Tuned<ScrapGunStats>
             // `stats.ron` shows on the next spawn.
             cmds.queue(|mut entity: EntityWorldMut| {
                 let stats = entity.resource::<Tuned<ScrapGunStats>>().0.clone();
-                let health =
-                    TowerHealth::for_cost(stats.cost, &entity.resource::<Tuned<TowerRules>>().0);
+                let rules = entity.resource::<TowerTypeRules>().of(ScrapGunStats::NAME);
+                let health = TowerHealth::for_cost(stats.cost, rules);
                 entity.insert((
                     Turret::new(
                         Damage(stats.damage),
@@ -151,7 +162,7 @@ mod tests {
     use super::*;
     use crate::test_helpers::{
         assert_cost, assert_turret, blueprint_cost, component, load_tuning, reload_tuning,
-        select_tower, spawn_tower, tower_app,
+        select_tower, spawn_tower, tower_app, tower_rules,
     };
     use crate::tower::placement::SelectedTower;
     use crate::tuning::parse;
@@ -209,6 +220,7 @@ mod tests {
             aim_tolerance: old.aim_tolerance * 2.0,
             collect_range: old.collect_range + 10.0,
             projectile_speed: old.projectile_speed * 2.0,
+            rules: old.rules.clone(),
         };
         reload_tuning(&mut app, new.clone());
         assert_eq!(app.world().resource::<Tuned<ScrapGunStats>>().0, new);
@@ -224,5 +236,25 @@ mod tests {
 
         let after = spawn_tower(&mut app, "ScrapGun");
         assert_matches(&app, after, &new);
+    }
+
+    /// An override of `hp_per_cost` in this file applies to the Scrap Guns
+    /// spawned after it, and not to the towers of another type.
+    #[test]
+    fn an_override_of_hp_per_cost_applies_to_new_scrap_guns() {
+        let mut app = tower_app();
+        load_tuning::<ScrapGunStats>(&mut app);
+        let mut stats = file_stats();
+        stats.rules.hp_per_cost = Some(5.0);
+        reload_tuning(&mut app, stats.clone());
+
+        let tower = spawn_tower(&mut app, "ScrapGun");
+        let health = component::<TowerHealth>(&app, tower);
+        let max = stats.cost as f32 * 5.0;
+        assert_eq!((health.current, health.max), (max, max));
+        let explosive = spawn_tower(&mut app, "Explosive");
+        let health = component::<TowerHealth>(&app, explosive);
+        let max = blueprint_cost(&app, "Explosive") as f32 * tower_rules().hp_per_cost;
+        assert_eq!(health.max, max, "the shared hp_per_cost");
     }
 }

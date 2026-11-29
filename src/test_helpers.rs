@@ -34,11 +34,11 @@ use crate::stats::towers::{ShownWave, TowerRecord, TowerRecords};
 use crate::tower::TowerPlugin;
 use crate::tower::components::{
     BaseCost, Damage, ProjectileVisuals, Range, SlowOnHit, TargetingMode, Tower, TowerBlueprint,
-    TowerHealth, TowerId, TowerRegistry, TowerState, Turret,
+    TowerHealth, TowerId, TowerName, TowerRegistry, TowerState, Turret,
 };
 use crate::tower::placement::{SelectedTower, handle_tower_selection, spawn_preview};
-use crate::tower::tuning::TowerRules;
-use crate::tuning::{Tuned, TuningData, TuningFile, parse};
+use crate::tower::tuning::{TowerRules, TowerTypeRules};
+use crate::tuning::{TuningData, TuningFile, parse};
 use crate::wave::resources::WaveManager;
 
 /// Minimal headless App for testing (time ticking, no window/renderer).
@@ -114,11 +114,23 @@ pub fn tower_rules() -> TowerRules {
     parse(include_bytes!("tower/stats.ron")).expect("src/tower/stats.ron is valid")
 }
 
-/// Inserts `Tuned<TowerRules>` from the shipped file, for an app that runs
-/// tower systems (upgrades, repairs, sales, the upgrade panel) without
-/// `TowerPlugin`.
+/// The rules of each tower type with the shared rules of the shipped file
+/// and no override, as the shipped tower files have none.
+pub fn tower_type_rules() -> TowerTypeRules {
+    TowerTypeRules::new(tower_rules())
+}
+
+/// The text of the tower file `file` with a `rules` field of `rules` at
+/// its end, as a player adds an override of the shared rules.
+pub fn with_rules(file: &str, rules: &str) -> String {
+    let end = file.rfind(')').expect("a tower file is one RON struct");
+    format!("{}    rules: {rules},\n{}", &file[..end], &file[end..])
+}
+
+/// Inserts [`tower_type_rules`], for an app that runs tower systems
+/// (upgrades, repairs, sales, the upgrade panel) without `TowerPlugin`.
 pub fn insert_tower_rules(app: &mut App) {
-    app.insert_resource(Tuned(tower_rules()));
+    app.insert_resource(tower_type_rules());
 }
 
 /// Headless app with the five enemy types and wave scaling, for spawn
@@ -310,11 +322,15 @@ pub fn assert_turret(
 }
 
 /// Asserts a tower's `BaseCost`, and its full `TowerHealth`, which comes
-/// from the cost.
+/// from the cost and the `hp_per_cost` of its type.
 pub fn assert_cost(app: &App, tower: Entity, cost: u32) {
     assert_eq!(component::<BaseCost>(app, tower).0, cost, "BaseCost");
     let health = component::<TowerHealth>(app, tower);
-    let max = cost as f32 * app.world().resource::<Tuned<TowerRules>>().0.hp_per_cost;
+    let rules = app.world().resource::<TowerTypeRules>();
+    let max = cost as f32
+        * rules
+            .of_tower(app.world().get::<TowerName>(tower))
+            .hp_per_cost;
     assert_eq!((health.current, health.max), (max, max), "TowerHealth");
 }
 

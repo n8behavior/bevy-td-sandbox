@@ -15,11 +15,11 @@ use crate::records::{DamageDealt, DamageSource};
 use super::ChainLightningStats;
 use super::components::{ChainCooldown, ChainLightning, LightningArc};
 use crate::tower::components::{
-    PanelStats, StatLine, TargetingMode, Tower, TowerHealth, TowerId, TowerState,
+    PanelStats, StatLine, TargetingMode, Tower, TowerHealth, TowerId, TowerName, TowerState,
 };
 use crate::tower::events::TowerFired;
 use crate::tower::systems::best_target_from;
-use crate::tower::tuning::TowerRules;
+use crate::tower::tuning::TowerTypeRules;
 use crate::tower::upgrade::{Primary, UpgradeApplied, UpgradeKind, UpgradeTrack};
 use crate::tuning::Tuned;
 
@@ -252,20 +252,20 @@ pub fn rebuild_chain_panel_stats(
 
 /// React to `UpgradeApplied<Primary>` on Chain Lightning towers: scale
 /// primary range, damage, arc range, and cooldown using ratio math against
-/// the upgrade multiplier tables (`TowerRules::primary`, and the arc range
-/// table in Chain Lightning's `stats.ron`).
+/// the upgrade multiplier tables (`TowerRules::primary` of Chain
+/// Lightning's type, and the arc range table in its `stats.ron`).
 pub fn scale_chain_on_tier_change(
     mut events: MessageReader<UpgradeApplied<Primary>>,
-    mut towers: Query<(&mut ChainLightning, &mut ChainCooldown), With<Tower>>,
-    rules: Res<Tuned<TowerRules>>,
+    mut towers: Query<(&mut ChainLightning, &mut ChainCooldown, Option<&TowerName>), With<Tower>>,
+    rules: Res<TowerTypeRules>,
     stats: Res<Tuned<ChainLightningStats>>,
 ) {
-    let primary = &rules.0.primary;
     let arc_mult = &stats.0.primary.arc_range;
     for ev in events.read() {
-        let Ok((mut chain, mut cc)) = towers.get_mut(ev.tower) else {
+        let Ok((mut chain, mut cc, name)) = towers.get_mut(ev.tower) else {
             continue;
         };
+        let primary = &rules.of_tower(name).primary;
         let old = ev.old_tier as usize;
         let new = ev.new_tier as usize;
         chain.damage.0 *= primary.damage[new] / primary.damage[old];
