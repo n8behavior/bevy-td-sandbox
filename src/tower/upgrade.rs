@@ -47,7 +47,7 @@ pub(crate) const STAT_COLOR: Color = Color::srgb(0.6, 0.6, 0.55);
 // their domain-specific scaling.
 // ---------------------------------------------------------------------------
 
-/// Declares an independent upgrade dimension on a tower (e.g. the "Magnet"
+/// Declares an independent upgrade dimension on a tower (e.g. the "Pickup"
 /// track that scales scrap-collection range). Each implementor provides a
 /// hotkey, a tier ceiling, presentation hints, and a cost function.
 pub trait UpgradeKind: Send + Sync + 'static {
@@ -69,7 +69,7 @@ pub trait UpgradeKind: Send + Sync + 'static {
     /// Scrap cost for upgrading FROM `current_tier` to `current_tier + 1`,
     /// from the cost table in `tuning`. Receives the tower's base cost for
     /// kinds whose cost scales with the tower's original price (e.g. the
-    /// primary tier). Fixed-cost kinds (e.g. Magnet) ignore `base_cost`.
+    /// primary tier). Fixed-cost kinds (e.g. Pickup) ignore `base_cost`.
     fn cost(tuning: &Self::Tuning, current_tier: u8, base_cost: u32) -> u32;
 
     /// Floating-text label shown after an upgrade is applied. The default
@@ -283,53 +283,53 @@ impl UpgradeKind for Primary {
     }
 }
 
-/// The scrap-collector upgrade dimension. Towers with `UpgradeTrack<Magnet>`
+/// The scrap pickup upgrade dimension. Towers with `UpgradeTrack<Pickup>`
 /// can spend scrap (M key) to expand their collection radius. Its tables
-/// are `TowerRules::magnet`.
+/// are `TowerRules::pickup`. The Scrap Magnet tower has no such track.
 #[derive(Debug)]
-pub struct Magnet;
+pub struct Pickup;
 
-impl UpgradeKind for Magnet {
+impl UpgradeKind for Pickup {
     const KEY: KeyCode = KeyCode::KeyM;
     const MAX_TIER: u8 = 3;
-    const LABEL: &'static str = "Magnet";
+    const LABEL: &'static str = "Pickup";
     const FLOAT_COLOR: Color = Color::srgb(0.4, 0.7, 1.0);
 
     type Tuning = TowerRules;
 
     fn cost(rules: &TowerRules, current_tier: u8, _base_cost: u32) -> u32 {
-        rules.magnet.costs[current_tier as usize]
+        rules.pickup.costs[current_tier as usize]
     }
 }
 
-/// Per-capability scaler for the Magnet track: scales `ScrapCollector.range`
-/// using the magnet-tier ratio and refreshes the collection-aura ring.
-pub fn scale_magnet_on_track(
-    mut events: MessageReader<UpgradeApplied<Magnet>>,
+/// Per-capability scaler for the Pickup track: scales `ScrapCollector.range`
+/// using the pickup-tier ratio and refreshes the collection-aura ring.
+pub fn scale_pickup_on_track(
+    mut events: MessageReader<UpgradeApplied<Pickup>>,
     mut commands: Commands,
     mut towers: Query<(
         &mut ScrapCollector,
         &Children,
         Option<&CollectionAuraRingConfig>,
     )>,
-    magnet_auras: Query<Entity, With<MagnetAura>>,
+    collection_auras: Query<Entity, With<CollectionAura>>,
     rules: Res<Tuned<TowerRules>>,
 ) {
     for ev in events.read() {
-        let Ok((mut collector, children, magnet_aura)) = towers.get_mut(ev.tower) else {
+        let Ok((mut collector, children, aura_config)) = towers.get_mut(ev.tower) else {
             continue;
         };
-        collector.range *= tier_ratio(&rules.0.magnet.range, ev.old_tier, ev.new_tier);
+        collector.range *= tier_ratio(&rules.0.pickup.range, ev.old_tier, ev.new_tier);
 
         for child in children.iter() {
-            if magnet_auras.contains(child) {
+            if collection_auras.contains(child) {
                 commands.entity(child).despawn();
             }
         }
 
-        let color = magnet_aura
+        let color = aura_config
             .map(|c| c.color)
-            .unwrap_or(crate::common::constants::MAGNET_AURA_COLOR);
+            .unwrap_or(crate::common::constants::COLLECTION_AURA_COLOR);
         let new_range = collector.range;
         let mut ecmds = commands.entity(ev.tower);
         ecmds.remove::<CollectionAuraRingConfig>();
@@ -624,17 +624,17 @@ pub fn scale_primary_visuals_on_upgrade(
     }
 }
 
-/// When a tower WITHOUT `UpgradeTrack<Magnet>` (i.e. ScrapMagnet) gets a
+/// When a tower WITHOUT `UpgradeTrack<Pickup>` (i.e. ScrapMagnet) gets a
 /// primary-tier upgrade, sync its `ScrapCollector.range` to the new aura
 /// range stored on `SlowOnHit.range` — ScrapMagnet's collector and slow
-/// aura share a radius. Towers WITH `UpgradeTrack<Magnet>` manage collection
-/// range via `scale_magnet_on_track`.
+/// aura share a radius. Towers WITH `UpgradeTrack<Pickup>` manage collection
+/// range via `scale_pickup_on_track`.
 pub fn sync_collector_on_upgrade(
     mut towers: Query<
         (&SlowOnHit, &mut ScrapCollector, &TowerState),
         (
             With<Tower>,
-            Without<UpgradeTrack<Magnet>>,
+            Without<UpgradeTrack<Pickup>>,
             Changed<UpgradeTrack<Primary>>,
         ),
     >,
@@ -1155,29 +1155,29 @@ fn render_targeting_section(world: &mut World, panel: Entity, tower: Entity, _sp
     spawn_targeting_buttons_world(world, panel, tower, mode);
 }
 
-/// Magnet upgrade button. Towers with `UpgradeTrack<Magnet>` show the next
+/// Pickup upgrade button. Towers with `UpgradeTrack<Pickup>` show the next
 /// upgrade cost; towers with a `ScrapCollector` but no track show MAX.
-fn render_magnet_section(world: &mut World, panel: Entity, tower: Entity, spendable: u32) {
+fn render_pickup_section(world: &mut World, panel: Entity, tower: Entity, spendable: u32) {
     let entity_ref = world.entity(tower);
-    let track_tier = entity_ref.get::<UpgradeTrack<Magnet>>().map(|t| t.tier);
+    let track_tier = entity_ref.get::<UpgradeTrack<Pickup>>().map(|t| t.tier);
     let has_collector = entity_ref.contains::<ScrapCollector>();
     let base_cost = entity_ref.get::<BaseCost>().map(|c| c.0).unwrap_or(0);
 
     let line = if let Some(tier) = track_tier {
-        if tier < Magnet::MAX_TIER {
+        if tier < Pickup::MAX_TIER {
             let rules = &world.resource::<Tuned<TowerRules>>().0;
-            let mcost = Magnet::cost(rules, tier, base_cost);
+            let mcost = Pickup::cost(rules, tier, base_cost);
             let mcost_color = if spendable >= mcost {
                 LABEL_COLOR
             } else {
                 UNAFFORDABLE_COLOR
             };
-            Some((format!("[M] Magnet: ${mcost}"), mcost_color))
+            Some((format!("[M] Pickup: ${mcost}"), mcost_color))
         } else {
-            Some(("MAGNET: MAX".to_string(), Color::srgb(0.4, 0.7, 1.0)))
+            Some(("PICKUP: MAX".to_string(), Color::srgb(0.4, 0.7, 1.0)))
         }
     } else if has_collector {
-        Some(("MAGNET: MAX".to_string(), Color::srgb(0.4, 0.7, 1.0)))
+        Some(("PICKUP: MAX".to_string(), Color::srgb(0.4, 0.7, 1.0)))
     } else {
         None
     };
@@ -1240,7 +1240,7 @@ fn render_sell_section(world: &mut World, panel: Entity, tower: Entity, _spendab
     );
 }
 
-/// Register the four built-in panel sections (targeting, magnet, repair,
+/// Register the four built-in panel sections (targeting, pickup, repair,
 /// sell). Step 7 of issue #81 keeps these in shared code; future steps can
 /// move them into per-tower plugins.
 pub fn register_default_panel_sections(mut sections: ResMut<PanelSections>) {
@@ -1250,7 +1250,7 @@ pub fn register_default_panel_sections(mut sections: ResMut<PanelSections>) {
     });
     sections.add(PanelSection {
         order: 200,
-        render: render_magnet_section,
+        render: render_pickup_section,
     });
     sections.add(PanelSection {
         order: 300,
@@ -1419,6 +1419,13 @@ mod tests {
     fn primary_cost_tier_1() {
         // Tier 1→2: base_cost * cost_mult[1] (1.5)
         assert_eq!(Primary::cost(&tower_rules(), 1, 100), 150);
+    }
+
+    // -- Pickup --
+
+    #[test]
+    fn pickup_float_text_names_the_pickup() {
+        assert_eq!(Pickup::float_text(2), "Pickup 2");
     }
 
     // -- per-capability scalers (UpgradeApplied<Primary>) --

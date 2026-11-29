@@ -275,8 +275,8 @@ pub enum TurretPhase {
 // Each capability is a `Component` that owns the slice of state it cares
 // about as fields, expressed via domain-newtype properties (`Damage`,
 // `Range`, `Cooldown`, `Speed`). The implicit "kind" of a property is its
-// home: `Turret.range` is firing range, `ScrapCollector.range` is magnet
-// pull range, `ChainLightning.arc_range` is chain hop range.
+// home: `Turret.range` is firing range, `ScrapCollector.range` is scrap
+// pickup range, `ChainLightning.arc_range` is chain hop range.
 // ---------------------------------------------------------------------------
 
 /// Per-shot damage value. Domain newtype — used as a field on capability
@@ -413,7 +413,7 @@ pub struct ScrapCollector {
 }
 
 // ---------------------------------------------------------------------------
-// Magnet upgrade components
+// Scrap collection aura components
 // ---------------------------------------------------------------------------
 
 /// Insert on a tower entity to request a scrap collection aura ring child.
@@ -430,7 +430,7 @@ pub struct CollectionAuraRingConfig {
 /// `CollectionAuraRingConfig`). Distinct from `AuraVisual` to avoid
 /// interference during tower stat upgrades.
 #[derive(Component)]
-pub struct MagnetAura;
+pub struct CollectionAura;
 
 // ---------------------------------------------------------------------------
 // Upgrade panel stat lines

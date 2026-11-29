@@ -90,7 +90,7 @@ pub fn init_pile(mut commands: Commands, config: Res<GridConfig>, game_mode: Res
         ScrapCollector { range: pile_range },
         CollectionAuraRingConfig {
             range: pile_range,
-            color: MAGNET_AURA_COLOR,
+            color: COLLECTION_AURA_COLOR,
         },
         Transform::from_translation(world_pos.extend(0.25)),
         Visibility::Inherited,

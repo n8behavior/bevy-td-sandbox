@@ -1,11 +1,11 @@
 use bevy::prelude::*;
 use serde::Deserialize;
 
-use crate::common::constants::MAGNET_AURA_COLOR;
+use crate::common::constants::COLLECTION_AURA_COLOR;
 use crate::common::shapes::Shape;
 use crate::tower::components::*;
 use crate::tower::tuning::{SlowStats, TowerStats, TowerStatsPlugin, require_cost};
-use crate::tower::upgrade::{Magnet, Primary, UpgradeTrack};
+use crate::tower::upgrade::{Pickup, Primary, UpgradeTrack};
 use crate::tuning::{Tuned, TuningData, embedded_tuning, require_positive};
 
 #[derive(Component)]
@@ -60,7 +60,7 @@ fn register(mut registry: ResMut<TowerRegistry>, stats: Res<Tuned<TarPitStats>>)
         spawn_fn: |cmds| {
             let color = Color::srgb(0.3, 0.25, 0.2);
             cmds.insert((
-                UpgradeTrack::<Magnet>::default(),
+                UpgradeTrack::<Pickup>::default(),
                 TarPit,
                 // No BlocksNav — enemies walk through
                 TowerColor(color),
@@ -88,7 +88,7 @@ fn register(mut registry: ResMut<TowerRegistry>, stats: Res<Tuned<TarPitStats>>)
                     },
                     CollectionAuraRingConfig {
                         range: stats.collect_range,
-                        color: MAGNET_AURA_COLOR,
+                        color: COLLECTION_AURA_COLOR,
                     },
                     ScrapCollector {
                         range: stats.collect_range,

@@ -3,7 +3,7 @@ pub mod systems;
 use bevy::prelude::*;
 use serde::Deserialize;
 
-use crate::common::constants::MAGNET_AURA_COLOR;
+use crate::common::constants::COLLECTION_AURA_COLOR;
 use crate::common::shapes::Shape;
 use crate::states::{GameState, PlayPhase};
 use crate::tower::components::*;
@@ -98,7 +98,7 @@ fn register(mut registry: ResMut<TowerRegistry>, stats: Res<Tuned<ScrapMagnetSta
                     },
                     SlowAuraRingConfig {
                         range: stats.range,
-                        color: MAGNET_AURA_COLOR,
+                        color: COLLECTION_AURA_COLOR,
                     },
                     ScrapCollector { range: stats.range },
                     SlowOnHit {

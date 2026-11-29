@@ -37,7 +37,8 @@ pub struct TowerWantsToFire {
 /// The shared `on_tower_becomes_rubble` system handles universal effects
 /// (sprite tint, turret-phase reset, sound); per-capability observers
 /// listen on this event to despawn their own visual children (range rings,
-/// auras, magnet rings) so each capability owns its lifecycle cleanup.
+/// slow auras, collection auras) so each capability owns its lifecycle
+/// cleanup.
 #[derive(EntityEvent)]
 pub struct TowerBecameRubble {
     /// The rubble tower — automatically the event target.

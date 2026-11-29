@@ -142,7 +142,7 @@ fn render_mortar_section(world: &mut World, panel: Entity, tower: Entity, spenda
     spawn_panel_text(world, panel, text, color, 13.0);
 }
 
-/// Register the Mortar's panel section between the magnet (200) and
+/// Register the Mortar's panel section between the pickup (200) and
 /// repair (300) sections.
 pub fn register_mortar_section(mut sections: ResMut<PanelSections>) {
     sections.add(PanelSection {

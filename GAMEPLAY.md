@@ -30,7 +30,7 @@ There are **20 waves** of increasing difficulty. Clear the last one and the run 
 | **Left Click** (targeting button) | Set the inspected tower's targeting mode |
 | **Right Click** | Sell tower (60% refund) |
 | **U** | Upgrade inspected tower |
-| **M** | Upgrade magnet tier (inspection) |
+| **M** | Upgrade pickup tier (inspection) |
 | **L** | Upgrade reload (inspected Mortar) |
 | **R** | Repair inspected tower |
 | **Escape** | Close inspection / Deselect tower |
@@ -121,22 +121,22 @@ The slow multiplier applies to the enemy's speed multiplier, so lower is a stron
 
 Selling an upgraded tower refunds **60% of total investment** (base cost + all upgrade costs).
 
-## Magnet Upgrades
+## Pickup Upgrades
 
-Every tower has a scrap collection aura that pulls nearby drops. Press **M** while inspecting a tower to upgrade its magnet tier, increasing collection radius independently from stat upgrades.
+Every tower has a scrap collection aura that pulls nearby drops. Press **M** while inspecting a tower to upgrade its pickup tier, increasing collection radius independently from stat upgrades.
 
-| Magnet Tier | Cost | Collection Radius |
+| Pickup Tier | Cost | Collection Radius |
 |-------------|------|-------------------|
 | 0 (base) | -- | 30 units |
 | 1 | 25 | 45 units (+50%) |
 | 2 | 50 | 60 units (+100%) |
 | 3 | 75 | 75 units (+150%) |
 
-**Total investment for max magnet: 150 scrap.**
+**Total investment for max pickup: 150 scrap.**
 
-The **Scrap Magnet** tower has built-in max collection (90 units) and cannot be further magnet-upgraded. Its collection range scales with stat upgrades instead.
+The **Scrap Magnet** tower has built-in max collection (90 units) and no pickup upgrade: its panel shows **PICKUP: MAX**. Its collection range scales with stat upgrades instead.
 
-Magnet upgrade costs are included in the sell refund calculation (60% of total investment).
+Pickup upgrade costs are included in the sell refund calculation (60% of total investment).
 
 ## Mortar Reload Upgrades
 
