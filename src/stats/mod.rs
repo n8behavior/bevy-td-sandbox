@@ -26,6 +26,9 @@
 //! where they happen. The pile and terrain have no `TowerId`, so they get
 //! no tower record; `RunStats` still counts them.
 //!
+//! A record notes when the tower paid off as the HUD shows it: the wave
+//! ([`towers::ShownWave`], noted as each phase starts) or the run time.
+//!
 //! [`panel`] shows the inspected tower's record in the tower panel.
 
 pub mod panel;
@@ -38,7 +41,7 @@ use std::time::Duration;
 use bevy::prelude::*;
 use bevy::time::common_conditions::on_timer;
 
-use crate::states::GameState;
+use crate::states::{GameState, PlayPhase};
 use crate::tower::upgrade::{InspectedTower, PanelSections};
 
 pub struct StatsPlugin;
@@ -48,10 +51,13 @@ impl Plugin for StatsPlugin {
         // `TowerPlugin` owns the panel's resources; the stats section reads
         // them, so they exist without it too.
         app.init_resource::<towers::TowerRecords>()
+            .init_resource::<towers::ShownWave>()
             .init_resource::<PanelSections>()
             .init_resource::<InspectedTower>()
             .add_systems(Startup, panel::register_tower_stats_section)
             .add_systems(OnEnter(GameState::Playing), systems::init_stats)
+            .add_systems(OnEnter(PlayPhase::Building), systems::note_shown_wave)
+            .add_systems(OnEnter(PlayPhase::Defending), systems::note_shown_wave)
             .add_systems(
                 Update,
                 (
@@ -115,6 +121,13 @@ mod tests {
         app.world_mut()
             .resource_mut::<NextState<GameState>>()
             .set(state);
+        app.update();
+    }
+
+    fn set_phase(app: &mut App, phase: PlayPhase) {
+        app.world_mut()
+            .resource_mut::<NextState<PlayPhase>>()
+            .set(phase);
         app.update();
     }
 
@@ -254,19 +267,31 @@ mod tests {
         let mut app = stats_app(GameMode::Classic);
         place(&mut app, A, 20);
         app.world_mut().resource_mut::<WaveManager>().current_wave = 6;
+        set_phase(&mut app, PlayPhase::Defending);
         collect(&mut app, Collector::Pile, DamageSource::Tower(A), 10);
         assert_eq!(tower_record(&app, &A).paid_off, None, "net -10");
 
+        // Its last pickup ends the wave: `on_wave_complete` advances
+        // `current_wave` before Building starts.
+        app.world_mut().resource_mut::<WaveManager>().current_wave = 7;
         collect(&mut app, Collector::Pile, DamageSource::Tower(A), 10);
         assert_eq!(
             tower_record(&app, &A).paid_off,
             Some(RunMoment::Wave(7)),
-            "net 0 while the HUD shows wave 7"
+            "net 0 in wave 7, which the HUD showed"
         );
 
-        app.world_mut().resource_mut::<WaveManager>().current_wave = 9;
+        set_phase(&mut app, PlayPhase::Building);
         collect(&mut app, Collector::Pile, DamageSource::Tower(A), 10);
         assert_eq!(tower_record(&app, &A).paid_off, Some(RunMoment::Wave(7)));
+
+        place(&mut app, B, 10);
+        collect(&mut app, Collector::Pile, DamageSource::Tower(B), 10);
+        assert_eq!(
+            tower_record(&app, &B).paid_off,
+            Some(RunMoment::Wave(8)),
+            "Building shows the next wave"
+        );
     }
 
     #[test]

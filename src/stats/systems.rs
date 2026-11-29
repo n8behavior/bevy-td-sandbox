@@ -10,7 +10,7 @@ use crate::states::GameMode;
 use crate::wave::resources::WaveManager;
 
 use super::resources::RunStats;
-use super::towers::{RunMoment, TowerRecords};
+use super::towers::{RunMoment, ShownWave, TowerRecords};
 
 /// Starts a run with zeroed `RunStats` and no tower records.
 pub fn init_stats(mut commands: Commands, time: Res<Time>) {
@@ -45,10 +45,10 @@ pub fn count_tower_records(
     mut hits: MessageReader<TowerDamaged>,
     mut sold: MessageReader<TowerSold>,
     mode: Res<GameMode>,
-    waves: Option<Res<WaveManager>>,
+    wave: Res<ShownWave>,
     endless: Option<Res<EndlessSpawner>>,
 ) {
-    let now = RunMoment::now(*mode, waves.as_deref(), endless.as_deref());
+    let now = RunMoment::now(*mode, &wave, endless.as_deref());
     for record in placed.read() {
         records.count_placed(record);
     }
@@ -67,4 +67,9 @@ pub fn count_tower_records(
     for sale in sold.read() {
         records.count_sale(sale, now);
     }
+}
+
+/// Notes the wave number the HUD shows as a phase starts: [`ShownWave`].
+pub fn note_shown_wave(mut shown: ResMut<ShownWave>, waves: Option<Res<WaveManager>>) {
+    shown.0 = waves.map(|waves| waves.current_wave + 1);
 }

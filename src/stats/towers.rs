@@ -14,7 +14,6 @@ use crate::records::{
 };
 use crate::states::GameMode;
 use crate::tower::components::TowerId;
-use crate::wave::resources::WaveManager;
 
 /// What a placed tower is now.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -31,26 +30,29 @@ pub enum TowerStatus {
 /// the run time in Endless.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RunMoment {
-    /// The 1-indexed wave number, `WaveManager::current_wave + 1`.
+    /// The 1-indexed wave number of [`ShownWave`].
     Wave(u32),
     /// Seconds since the run started, `EndlessSpawner::elapsed_time`.
     Time(f32),
 }
 
 impl RunMoment {
-    /// The moment the HUD shows now, or `None` when the mode's resource is
-    /// missing.
-    pub fn now(
-        mode: GameMode,
-        waves: Option<&WaveManager>,
-        endless: Option<&EndlessSpawner>,
-    ) -> Option<Self> {
+    /// The moment the HUD shows now, or `None` before the mode has one.
+    pub fn now(mode: GameMode, wave: &ShownWave, endless: Option<&EndlessSpawner>) -> Option<Self> {
         match mode {
-            GameMode::Classic => waves.map(|waves| Self::Wave(waves.current_wave + 1)),
+            GameMode::Classic => wave.0.map(Self::Wave),
             GameMode::Endless => endless.map(|spawner| Self::Time(spawner.elapsed_time)),
         }
     }
 }
+
+/// The wave number the HUD shows in Classic, `WaveManager::current_wave +
+/// 1`, noted when each phase starts
+/// ([`super::systems::note_shown_wave`]). `on_wave_complete` advances
+/// `current_wave` a frame before Building starts, so a pickup in the frame
+/// its wave ends still counts in that wave.
+#[derive(Resource, Default, Debug)]
+pub struct ShownWave(pub Option<u32>);
 
 /// What one placed tower did during the run.
 #[derive(Clone, Debug, PartialEq)]
@@ -388,26 +390,21 @@ mod tests {
     }
 
     #[test]
-    fn run_moment_is_what_the_hud_shows() {
-        let waves = WaveManager {
-            current_wave: 6,
-            waves: Vec::new(),
-            spawn_timer: Timer::default(),
-            spawn_queue: Vec::new(),
-        };
+    fn run_moment_is_the_wave_in_classic_and_the_time_in_endless() {
+        let wave = ShownWave(Some(7));
         let spawner = EndlessSpawner {
             elapsed_time: 65.5,
             spawn_timer: Timer::default(),
             enemies_spawned: 0,
         };
         assert_eq!(
-            RunMoment::now(GameMode::Classic, Some(&waves), Some(&spawner)),
+            RunMoment::now(GameMode::Classic, &wave, Some(&spawner)),
             Some(RunMoment::Wave(7))
         );
         assert_eq!(
-            RunMoment::now(GameMode::Endless, Some(&waves), Some(&spawner)),
+            RunMoment::now(GameMode::Endless, &wave, Some(&spawner)),
             Some(RunMoment::Time(65.5))
         );
-        assert_eq!(RunMoment::now(GameMode::Endless, Some(&waves), None), None);
+        assert_eq!(RunMoment::now(GameMode::Endless, &wave, None), None);
     }
 }

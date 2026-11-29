@@ -28,7 +28,7 @@ use crate::records::RecordsPlugin;
 use crate::states::{GameMode, GameState, PlayPhase};
 use crate::stats::resources::RunStats;
 use crate::stats::systems::count_tower_records;
-use crate::stats::towers::{TowerRecord, TowerRecords};
+use crate::stats::towers::{ShownWave, TowerRecord, TowerRecords};
 use crate::tower::TowerPlugin;
 use crate::tower::components::{
     BaseCost, Damage, ProjectileVisuals, Range, SlowOnHit, TargetingMode, Tower, TowerBlueprint,
@@ -374,6 +374,7 @@ pub fn make_test_stats() -> RunStats {
 /// Classic unless it has a `GameMode`.
 pub fn add_tower_records(app: &mut App) {
     app.init_resource::<TowerRecords>()
+        .init_resource::<ShownWave>()
         .init_resource::<GameMode>()
         .add_systems(PostUpdate, count_tower_records);
 }
