@@ -135,7 +135,8 @@ pub fn insert_tower_rules(app: &mut App) {
 
 /// Headless app with the five enemy types and wave scaling, for spawn
 /// tests. Built on [`test_app_with_assets`]: each type loads its
-/// `stats.ron` through the asset server.
+/// `stats.ron` through the asset server. Its grid has the size of
+/// [`test_grid_config`].
 pub fn enemy_app() -> App {
     let mut app = test_app_with_assets();
     app.init_resource::<EnemyRegistry>()
@@ -148,7 +149,8 @@ pub fn enemy_app() -> App {
             BossPlugin,
             RaiderPlugin,
         ));
-    spawn_test_grid(&mut app, CHUNK_SIZE, CHUNK_SIZE);
+    let config = test_grid_config();
+    spawn_test_grid(&mut app, config.width, config.height);
     app.update(); // Startup: each type registers its blueprint.
     app
 }
@@ -180,7 +182,9 @@ pub fn sprite_image(app: &App, entity: Entity) -> Handle<Image> {
 }
 
 /// Spawns one enemy from the blueprint `name` at `wave`, as a wave does,
-/// and runs its commands and spawn observers. Needs [`enemy_app`].
+/// and runs its commands and spawn observers. It spawns on the corner cell
+/// (0, 0) and walks to the pile's center cell of [`test_grid_config`].
+/// Needs [`enemy_app`].
 pub fn spawn_enemy(app: &mut App, name: &'static str, wave: u32) -> Entity {
     app.world_mut()
         .run_system_once_with(spawn_enemy_system, (name, wave))
@@ -200,7 +204,7 @@ fn spawn_enemy_system(
         &mut commands,
         blueprint,
         UVec3::ZERO,
-        UVec3::ONE,
+        config.center(),
         grid,
         &config,
         wave,

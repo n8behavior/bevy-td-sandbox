@@ -6,6 +6,7 @@ use bevy::asset::LoadState;
 use bevy::asset::io::embedded::EmbeddedAssetRegistry;
 use bevy::camera::{CameraProjection, ComputedCameraValues, RenderTargetInfo};
 use bevy::ecs::system::RunSystemOnce;
+use bevy::input::mouse::MouseWheel;
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
 use bevy::render::settings::{RenderCreation, WgpuSettings};
@@ -14,6 +15,7 @@ use bevy::ui::{ComputedNode, UiGlobalTransform};
 use bevy::window::{ExitCondition, WindowResolution};
 use bevy_northstar::prelude::*;
 use bevy_td_sandbox::audio::{GameAudioPlugin, GameSound, PlaySound};
+use bevy_td_sandbox::camera::CameraPlugin;
 use bevy_td_sandbox::camera::components::{CameraController, ScreenShake};
 use bevy_td_sandbox::camera::systems::{apply_screen_shake, camera_reset};
 use bevy_td_sandbox::common::constants::{
@@ -35,7 +37,7 @@ use bevy_td_sandbox::enemy::systems::{
     attacks_towers_system, check_enemy_death, enemy_escaped, enemy_reached_pile,
 };
 use bevy_td_sandbox::grid::components::GridCell;
-use bevy_td_sandbox::grid::systems::grid_to_world_cfg;
+use bevy_td_sandbox::grid::systems::{grid_to_world_cfg, setup_camera};
 use bevy_td_sandbox::particles::ParticlesPlugin;
 use bevy_td_sandbox::pathfinding::GridChanged;
 use bevy_td_sandbox::pathfinding::systems::recalculate_enemy_paths;
@@ -73,8 +75,9 @@ use bevy_td_sandbox::tower::explosive::ExplosivePlugin;
 use bevy_td_sandbox::tower::mortar::components::ReloadKind;
 use bevy_td_sandbox::tower::mortar::{MortarPlugin, MortarStats};
 use bevy_td_sandbox::tower::placement::{
-    SelectedTower, SellText, confirm_tower_placement, handle_tower_selection, reset_tower_serials,
-    sell_tower, sell_towers_under_pile, spawn_float_text, spawn_preview, update_placing_tower,
+    SELL_TEXT_COLOR, SelectedTower, SellText, animate_sell_text, confirm_tower_placement,
+    handle_tower_selection, reset_tower_serials, sell_tower, sell_towers_under_pile,
+    spawn_float_text, spawn_preview, update_placing_tower,
 };
 use bevy_td_sandbox::tower::scrap_gun::ScrapGunStats;
 use bevy_td_sandbox::tower::scrap_magnet::ScrapMagnetStats;
@@ -84,8 +87,8 @@ use bevy_td_sandbox::tower::systems::{
 };
 use bevy_td_sandbox::tower::tuning::{TowerRules, TowerStatsSystems, TowerTypeRules};
 use bevy_td_sandbox::tower::upgrade::{
-    InspectedTower, PanelSections, Pickup, Primary, UpgradeApplied, UpgradeKind, UpgradePanel,
-    UpgradeTrack, apply_repair, apply_track_upgrade, register_default_panel_sections,
+    InspectedTower, PanelSections, Pickup, Primary, REPAIR_TEXT_COLOR, UpgradeApplied, UpgradeKind,
+    UpgradePanel, UpgradeTrack, apply_repair, apply_track_upgrade, register_default_panel_sections,
     setup_upgrade_panel, update_upgrade_panel,
 };
 use bevy_td_sandbox::tuning::{Tuned, TuningData, TuningFile, parse};
@@ -6491,4 +6494,129 @@ fn regression_151_the_last_dying_enemy_ends_with_the_run() {
         0,
         "its health bar stayed"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Floating texts and the screen shake (#159)
+// ---------------------------------------------------------------------------
+
+/// The color of the floating text that starts with `prefix`.
+fn float_text_color(app: &mut App, prefix: &str) -> Color {
+    let world = app.world_mut();
+    world
+        .query_filtered::<(&Text2d, &TextColor), With<SellText>>()
+        .iter(world)
+        .find(|(text, _)| text.0.starts_with(prefix))
+        .map(|(_, color)| color.0)
+        .unwrap_or_else(|| panic!("no floating text starts with {prefix:?}"))
+}
+
+/// An upgrade's text and a "Repaired!" fade in their own colors, and a
+/// sale's refund in its yellow. Each text used to turn that yellow after
+/// its first frame.
+#[test]
+fn regression_159_floating_texts_fade_in_their_own_colors() {
+    let mut app = tower_sale_app(1_000);
+    app.init_resource::<ButtonInput<KeyCode>>();
+    app.add_message::<UpgradeApplied<Pickup>>();
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+        100,
+    )));
+    app.add_systems(
+        Update,
+        (
+            apply_track_upgrade::<Pickup>,
+            apply_repair,
+            animate_sell_text,
+        ),
+    );
+    let cell = IVec2::new(5, 5);
+    let tower = spawn_blocking_tower(&mut app, cell, TowerState::Active, 100);
+    app.world_mut().entity_mut(tower).insert((
+        BaseCost(100),
+        TowerHealth {
+            current: 10.0,
+            max: 300.0,
+        },
+        TowerColor(Color::WHITE),
+        UpgradeTrack::<Primary>::default(),
+        UpgradeTrack::<Pickup>::default(),
+        Sprite::default(),
+    ));
+    app.insert_resource(InspectedTower(Some(tower)));
+    app.update();
+
+    // An upgrade, a repair and a sale, one frame (0.1 s) apart.
+    press_key(&mut app, Pickup::KEY);
+    press_key(&mut app, KeyCode::KeyR);
+    app.world_mut().trigger(PileGrew {
+        cells: vec![cell.as_uvec2().extend(0)],
+    });
+    app.world_mut().flush();
+    assert!(app.world().get_entity(tower).is_err(), "the tower is sold");
+    // Each text is 0.1 to 0.2 s into its fade of 0.8 s.
+    app.update();
+
+    for (prefix, own) in [
+        (Pickup::float_text(1), Pickup::FLOAT_COLOR),
+        ("Repaired!".into(), REPAIR_TEXT_COLOR),
+        ("+".into(), SELL_TEXT_COLOR),
+    ] {
+        let color = float_text_color(&mut app, &prefix);
+        let alpha = color.alpha();
+        assert!(
+            0.0 < alpha && alpha < 1.0,
+            "{prefix:?} fades: alpha {alpha}"
+        );
+        assert_eq!(color.with_alpha(1.0), own, "the color of {prefix:?}");
+    }
+}
+
+/// The translation of the camera, and its rest position.
+fn camera_and_rest(app: &mut App) -> (Vec3, Vec3) {
+    let world = app.world_mut();
+    let (transform, controller) = world
+        .query_filtered::<(&Transform, &CameraController), With<Camera2d>>()
+        .single(world)
+        .expect("one camera");
+    (transform.translation, controller.home_translation)
+}
+
+/// A shake still running when a wave ends the run used to go on in the
+/// next run, and to leave its camera off its rest position until Home.
+#[test]
+fn regression_159_a_run_starts_without_the_last_runs_shake() {
+    let mut app = test_app();
+    app.init_state::<GameState>();
+    app.insert_resource(test_grid_config());
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+        16,
+    )));
+    app.add_message::<MouseWheel>();
+    app.init_resource::<ButtonInput<MouseButton>>();
+    app.init_resource::<ButtonInput<KeyCode>>();
+    app.add_plugins(CameraPlugin);
+    app.add_systems(OnEnter(GameState::Playing), setup_camera);
+    set_game_state(&mut app, GameState::Playing);
+
+    // The shake of a Boss's death, as the run ends.
+    *app.world_mut().resource_mut::<ScreenShake>() = ScreenShake {
+        intensity: 6.0,
+        timer: Timer::from_seconds(0.5, TimerMode::Once),
+        decay: 0.03,
+        current_offset: Vec3::ZERO,
+    };
+    app.update();
+    let (camera, rest) = camera_and_rest(&mut app);
+    assert_ne!(camera, rest, "the shake moves the camera");
+    set_game_state(&mut app, GameState::GameOver);
+
+    set_game_state(&mut app, GameState::Playing);
+
+    let shake = app.world().resource::<ScreenShake>();
+    assert_eq!(shake.intensity, 0.0, "the shake goes on");
+    assert_eq!(shake.current_offset, Vec3::ZERO, "an offset stays");
+    assert_eq!(shake.timer, Timer::default(), "its timer stays");
+    let (camera, rest) = camera_and_rest(&mut app);
+    assert_eq!(camera, rest, "the camera is off its rest position");
 }
