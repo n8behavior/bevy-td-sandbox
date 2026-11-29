@@ -12,16 +12,16 @@ use crate::grid::systems::grid_to_world_cfg;
 use crate::pile::resources::PileState;
 use crate::records::{DamageDealt, DamageSource};
 
+use super::ChainLightningStats;
 use super::components::{ChainCooldown, ChainLightning, LightningArc};
 use crate::tower::components::{
     PanelStats, StatLine, TargetingMode, Tower, TowerHealth, TowerId, TowerState,
 };
 use crate::tower::events::TowerFired;
 use crate::tower::systems::best_target_from;
-use crate::tower::upgrade::{
-    ARC_RANGE_MULT, COOLDOWN_MULT, DAMAGE_MULT, Primary, RANGE_MULT, UpgradeApplied, UpgradeKind,
-    UpgradeTrack,
-};
+use crate::tower::tuning::TowerRules;
+use crate::tower::upgrade::{Primary, UpgradeApplied, UpgradeKind, UpgradeTrack};
+use crate::tuning::Tuned;
 
 /// Stat color used by the upgrade panel for non-interactive stat lines.
 /// Matches `tower::upgrade::STAT_COLOR`; redeclared here to keep this module
@@ -187,28 +187,38 @@ fn spawn_lightning_arc(commands: &mut Commands, from: Vec2, to: Vec2, color: Col
 /// Write Chain Lightning's per-tower stat lines (ARC, FIRE RATE) into
 /// `PanelStats.extra`, plus the next-tier ARC preview into
 /// `PanelStats.next_tier`. Reactive: runs only when chain-specific components
-/// or the primary tier change, plus once on spawn (`Added<PanelStats>`).
+/// or the primary tier change, once on spawn (`PanelStats` added), and for
+/// every Chain Lightning when its `stats.ron` reloads: the preview reads its
+/// `primary.arc_range` table.
 #[allow(clippy::type_complexity)]
 pub fn rebuild_chain_panel_stats(
     mut towers: Query<
         (
+            Entity,
             &mut PanelStats,
             &ChainLightning,
             &ChainCooldown,
             &UpgradeTrack<Primary>,
         ),
+        With<Tower>,
+    >,
+    changed: Query<
+        (),
         (
             With<Tower>,
             Or<(
                 Changed<ChainLightning>,
                 Changed<ChainCooldown>,
                 Changed<UpgradeTrack<Primary>>,
-                Added<PanelStats>,
             )>,
         ),
     >,
+    stats: Res<Tuned<ChainLightningStats>>,
 ) {
-    for (mut panel, chain, cd, tier) in &mut towers {
+    for (entity, mut panel, chain, cd, tier) in &mut towers {
+        if !stats.is_changed() && !panel.is_added() && !changed.contains(entity) {
+            continue;
+        }
         panel.extra.clear();
         panel.extra.push(StatLine {
             label: "ARC",
@@ -225,7 +235,8 @@ pub fn rebuild_chain_panel_stats(
         if tier.tier < Primary::MAX_TIER {
             let cur = tier.tier as usize;
             let next = cur + 1;
-            let next_arc = chain.arc_range * ARC_RANGE_MULT[next] / ARC_RANGE_MULT[cur];
+            let arc_mult = &stats.0.primary.arc_range;
+            let next_arc = chain.arc_range * arc_mult[next] / arc_mult[cur];
             panel.next_tier_extra.push(StatLine {
                 label: "ARC",
                 value: format!("{:.0}", next_arc),
@@ -237,22 +248,27 @@ pub fn rebuild_chain_panel_stats(
 
 /// React to `UpgradeApplied<Primary>` on Chain Lightning towers: scale
 /// primary range, damage, arc range, and cooldown using ratio math against
-/// the upgrade multiplier tables.
+/// the upgrade multiplier tables (`TowerRules::primary`, and the arc range
+/// table in Chain Lightning's `stats.ron`).
 pub fn scale_chain_on_tier_change(
     mut events: MessageReader<UpgradeApplied<Primary>>,
     mut towers: Query<(&mut ChainLightning, &mut ChainCooldown), With<Tower>>,
+    rules: Res<Tuned<TowerRules>>,
+    stats: Res<Tuned<ChainLightningStats>>,
 ) {
+    let primary = &rules.0.primary;
+    let arc_mult = &stats.0.primary.arc_range;
     for ev in events.read() {
         let Ok((mut chain, mut cc)) = towers.get_mut(ev.tower) else {
             continue;
         };
         let old = ev.old_tier as usize;
         let new = ev.new_tier as usize;
-        chain.damage.0 *= DAMAGE_MULT[new] / DAMAGE_MULT[old];
-        chain.primary_range.0 *= RANGE_MULT[new] / RANGE_MULT[old];
-        chain.arc_range *= ARC_RANGE_MULT[new] / ARC_RANGE_MULT[old];
+        chain.damage.0 *= primary.damage[new] / primary.damage[old];
+        chain.primary_range.0 *= primary.range[new] / primary.range[old];
+        chain.arc_range *= arc_mult[new] / arc_mult[old];
         let cur_secs = cc.timer.duration().as_secs_f32();
-        let new_secs = cur_secs * COOLDOWN_MULT[new] / COOLDOWN_MULT[old];
+        let new_secs = cur_secs * primary.cooldown[new] / primary.cooldown[old];
         cc.timer.set_duration(Duration::from_secs_f32(new_secs));
     }
 }
@@ -270,5 +286,78 @@ pub fn animate_lightning_arcs(
         if arc.timer.is_finished() {
             commands.entity(entity).despawn();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_helpers::insert_tower_rules;
+    use crate::tower::components::{Damage, Range};
+    use crate::tuning::parse;
+
+    /// An app with the shipped tables and one Chain Lightning at tier 0.
+    fn chain_app() -> (App, Entity) {
+        let mut app = App::new();
+        app.add_message::<UpgradeApplied<Primary>>();
+        insert_tower_rules(&mut app);
+        let stats: ChainLightningStats = parse(include_bytes!("stats.ron")).unwrap();
+        app.insert_resource(Tuned(stats));
+        let tower = app
+            .world_mut()
+            .spawn((
+                Tower,
+                UpgradeTrack::<Primary>::default(),
+                ChainLightning {
+                    damage: Damage(20.0),
+                    primary_range: Range(90.0),
+                    arc_range: 60.0,
+                    damage_falloff: 0.7,
+                },
+                ChainCooldown::new(2.0),
+                PanelStats::default(),
+            ))
+            .id();
+        (app, tower)
+    }
+
+    fn next_arc(app: &App, tower: Entity) -> String {
+        let panel = app.world().get::<PanelStats>(tower).unwrap();
+        let line = panel.next_tier_extra.iter().find(|l| l.label == "ARC");
+        line.expect("an ARC preview").value.clone()
+    }
+
+    /// The tier upgrade scales the arc range by Chain Lightning's own
+    /// table, and damage, range and cooldown by `TowerRules::primary`.
+    #[test]
+    fn tier_upgrade_reads_both_tables() {
+        let (mut app, tower) = chain_app();
+        app.add_systems(Update, scale_chain_on_tier_change);
+        app.world_mut()
+            .write_message(UpgradeApplied::<Primary>::new(tower, 0, 1));
+        app.update();
+
+        let chain = app.world().get::<ChainLightning>(tower).unwrap();
+        assert!((chain.arc_range - 60.0 * 1.333).abs() < 1e-3, "arc_range");
+        assert!((chain.damage.0 - 20.0 * 1.4).abs() < 1e-3, "damage");
+        assert!((chain.primary_range.0 - 90.0 * 1.1).abs() < 1e-3, "range");
+        let cooldown = app.world().get::<ChainCooldown>(tower).unwrap();
+        let secs = cooldown.timer.duration().as_secs_f32();
+        assert!((secs - 2.0 * 0.85).abs() < 1e-3, "cooldown");
+    }
+
+    /// A reload of Chain Lightning's `stats.ron` rebuilds the ARC preview
+    /// of a Chain Lightning whose components did not change.
+    #[test]
+    fn reloaded_arc_table_rebuilds_the_arc_preview() {
+        let (mut app, tower) = chain_app();
+        app.add_systems(Update, rebuild_chain_panel_stats);
+        app.update();
+        assert_eq!(next_arc(&app, tower), "80", "60 × 1.333");
+
+        let mut stats = app.world_mut().resource_mut::<Tuned<ChainLightningStats>>();
+        stats.0.primary.arc_range = vec![1.0, 2.0, 3.0];
+        app.update();
+        assert_eq!(next_arc(&app, tower), "120", "60 × 2.0");
     }
 }

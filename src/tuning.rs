@@ -36,6 +36,16 @@ pub fn require_positive(field: &str, value: f32) -> Result<(), String> {
     }
 }
 
+/// Checks that `value` is 0 or more (NaN is not). For
+/// [`TuningData::validate`].
+pub fn require_non_negative(field: &str, value: f32) -> Result<(), String> {
+    if value >= 0.0 {
+        Ok(())
+    } else {
+        Err(format!("`{field}` must be at least 0, not {value}"))
+    }
+}
+
 /// Parses a tuning file and validates its values.
 pub fn parse<T: TuningData>(bytes: &[u8]) -> Result<T, TuningError> {
     let values: T = ron::de::from_bytes(bytes)?;
@@ -307,6 +317,14 @@ mod tests {
         assert!(require_positive("x", 0.0).is_err());
         assert!(require_positive("x", -1.0).is_err());
         assert!(require_positive("x", f32::NAN).is_err());
+    }
+
+    #[test]
+    fn require_non_negative_accepts_zero_and_rejects_negative_and_nan() {
+        assert!(require_non_negative("x", 0.5).is_ok());
+        assert!(require_non_negative("x", 0.0).is_ok());
+        assert!(require_non_negative("x", -0.1).is_err());
+        assert!(require_non_negative("x", f32::NAN).is_err());
     }
 
     #[test]

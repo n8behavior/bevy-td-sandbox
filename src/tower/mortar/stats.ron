@@ -1,9 +1,11 @@
 // Mortar: heavy shells with a blast, then a reload before the next shot.
 //
 // Each tower reads these values when it is spawned: a change applies to
-// towers placed after it, not to those on the field.
+// towers placed after it, not to those on the field. The tables of
+// `reload_upgrade` are read at each reload upgrade and in the upgrade
+// panel, so a change applies from the next upgrade, on every Mortar.
 (
-    cost: 200, // scrap; tower HP is cost × 3
+    cost: 200, // scrap; tower HP is cost × hp_per_cost (src/tower/stats.ron)
     damage: 35.0, // hit points to the enemy it hits
     range: 130.0, // world units (a tile is 20)
     cooldown: 0.5, // seconds between shots; the reload is longer, so it sets the pace
@@ -13,6 +15,10 @@
         damage: 35.0, // hit points to each other enemy in it, falling to 0 at the edge
     ),
     reload: 3.0, // seconds after each shot before it can aim again
+    reload_upgrade: ( // the Mortar's own upgrade (L key), tiers 0 to 2
+        costs: [60, 120], // scrap for each upgrade: the first is from tier 0 to 1
+        reload: [1.0, 0.75, 0.5], // times `reload` at each tier, from tier 0 (1.0)
+    ),
     collect_range: 30.0, // world units: reach of its scrap pickup
     projectile_speed: 220.0, // world units per second
 )

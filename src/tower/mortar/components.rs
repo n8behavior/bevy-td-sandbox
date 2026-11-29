@@ -9,6 +9,8 @@ use bevy::prelude::*;
 
 use crate::tower::upgrade::UpgradeKind;
 
+use super::MortarStats;
+
 /// Marker for Mortar towers.
 #[derive(Component)]
 pub struct Mortar;
@@ -24,14 +26,16 @@ pub struct Reloading {
 
 /// Live reload duration in seconds. Mutated by `scale_reload_on_track` when
 /// `UpgradeApplied<ReloadKind>` fires (ratio against the previous tier's
-/// multiplier — no separate snapshot needed).
+/// multiplier in `MortarStats::reload_upgrade` — no separate snapshot
+/// needed).
 #[derive(Component, Clone, Copy)]
 pub struct ReloadSecs(pub f32);
 
 /// The reload upgrade dimension: spend scrap (L key) to reduce the Mortar's
 /// reload time. A self-contained `UpgradeKind` impl that demonstrates how a
 /// per-tower module declares its own track without touching the shared
-/// upgrade machinery.
+/// upgrade machinery. Its tables are `MortarStats::reload_upgrade`, in the
+/// Mortar's own `stats.ron`.
 #[derive(Debug)]
 pub struct ReloadKind;
 
@@ -41,12 +45,9 @@ impl UpgradeKind for ReloadKind {
     const LABEL: &'static str = "Reload";
     const FLOAT_COLOR: Color = Color::srgb(0.95, 0.55, 0.25);
 
-    fn cost(current_tier: u8, _base_cost: u32) -> u32 {
-        const COSTS: [u32; 2] = [60, 120];
-        COSTS[current_tier as usize]
+    type Tuning = MortarStats;
+
+    fn cost(stats: &MortarStats, current_tier: u8, _base_cost: u32) -> u32 {
+        stats.reload_upgrade.costs[current_tier as usize]
     }
 }
-
-/// Per-tier multiplier for `ReloadSecs`. Each upgrade shrinks the reload
-/// duration toward 50% of its base value.
-pub(super) const RELOAD_MULT: [f32; 3] = [1.0, 0.75, 0.5];

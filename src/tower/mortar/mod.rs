@@ -30,7 +30,10 @@ use crate::common::shapes::Shape;
 use crate::states::{GameState, PlayPhase};
 use crate::tower::components::*;
 use crate::tower::events::TowerFired;
-use crate::tower::tuning::{AoeStats, TowerStats, TowerStatsPlugin, require_cost};
+use crate::tower::tuning::{
+    AoeStats, TowerRules, TowerStats, TowerStatsPlugin, require_cost, require_costs,
+    require_multipliers,
+};
 use crate::tower::upgrade::{Magnet, Primary, UpgradeApplied, UpgradeTrack, apply_track_upgrade};
 use crate::tuning::{Tuned, TuningData, embedded_tuning, require_positive};
 
@@ -52,8 +55,19 @@ pub struct MortarStats {
     pub aoe: AoeStats,
     /// Seconds after each shot before the Mortar can aim again.
     pub reload: f32,
+    pub reload_upgrade: ReloadTables,
     pub collect_range: f32,
     pub projectile_speed: f32,
+}
+
+/// The tables of the Mortar's reload upgrade ([`ReloadKind`]).
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ReloadTables {
+    /// The scrap cost of each upgrade.
+    pub costs: Vec<u32>,
+    /// `ReloadSecs` at each tier, times `reload`, from tier 0.
+    pub reload: Vec<f32>,
 }
 
 impl TuningData for MortarStats {
@@ -64,6 +78,8 @@ impl TuningData for MortarStats {
         require_positive("aim_tolerance", self.aim_tolerance)?;
         self.aoe.validate()?;
         require_positive("reload", self.reload)?;
+        require_costs::<ReloadKind, _>("reload_upgrade.costs", &self.reload_upgrade.costs)?;
+        require_multipliers::<ReloadKind>("reload_upgrade.reload", &self.reload_upgrade.reload)?;
         require_positive("collect_range", self.collect_range)?;
         require_positive("projectile_speed", self.projectile_speed)
     }
@@ -161,6 +177,8 @@ fn register(mut registry: ResMut<TowerRegistry>, stats: Res<Tuned<MortarStats>>)
             // `stats.ron` shows on the next spawn.
             cmds.queue(|mut entity: EntityWorldMut| {
                 let stats = entity.resource::<Tuned<MortarStats>>().0.clone();
+                let health =
+                    TowerHealth::for_cost(stats.cost, &entity.resource::<Tuned<TowerRules>>().0);
                 entity.insert((
                     Turret::new(
                         Damage(stats.damage),
@@ -194,7 +212,7 @@ fn register(mut registry: ResMut<TowerRegistry>, stats: Res<Tuned<MortarStats>>)
                         color: MAGNET_AURA_COLOR,
                     },
                     BaseCost(stats.cost),
-                    TowerHealth::for_cost(stats.cost),
+                    health,
                 ));
             });
         },
@@ -216,6 +234,24 @@ mod tests {
     #[test]
     fn stats_file_parses_and_validates() {
         file_stats();
+    }
+
+    #[test]
+    fn bad_reload_tables_are_named() {
+        let mut stats = file_stats();
+        stats.reload_upgrade.costs.push(240);
+        let err = stats.validate().unwrap_err();
+        assert!(err.contains("`reload_upgrade.costs`"), "{err}");
+
+        let mut stats = file_stats();
+        stats.reload_upgrade.reload.pop();
+        let err = stats.validate().unwrap_err();
+        assert!(err.contains("`reload_upgrade.reload`"), "{err}");
+
+        let mut stats = file_stats();
+        stats.reload_upgrade.reload[2] = 0.0;
+        let err = stats.validate().unwrap_err();
+        assert!(err.contains("`reload_upgrade.reload[2]`"), "{err}");
     }
 
     #[test]

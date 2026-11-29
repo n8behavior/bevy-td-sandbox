@@ -289,7 +289,8 @@ components a type has stays in Rust. The machinery is `src/tuning.rs`, plus
 - **A reload changes only new spawns.** Code reads `Tuned<T>` when it spawns
   something; entities already on the field keep their values. Placed towers
   keep theirs too: upgrades scale their live values, and a placed tower
-  carries state (damage taken, cooldowns, `TowerCost`).
+  carries state (damage taken, cooldowns, `TowerCost`). The tower tables
+  below are read at each action instead.
 - **Errors:** a mistyped field is an error (`deny_unknown_fields`), and so is
   a value that `validate()` rejects. A bad file on reload is logged with its
   path, line and column, and the old values stay.
@@ -318,7 +319,8 @@ A tower type also:
 
 - Implements `TowerStats` (`src/tower/tuning.rs`): `NAME` is its blueprint's
   name, and `cost()` its one cost field. The blueprint's `cost`, `BaseCost`
-  and HP (`TowerHealth::for_cost`) all come from it.
+  and HP (`TowerHealth::for_cost`, times `TowerRules::hp_per_cost`) all
+  come from it.
 - Adds `TowerStatsPlugin::<MyStats>` after `embedded_tuning!`, and reads
   `Tuned<MyStats>` in its `register` for the blueprint's cost at Startup.
 - Shows a reload at once. `TowerStatsPlugin` sets the blueprint's cost
@@ -328,6 +330,38 @@ A tower type also:
   its cost text whenever `TowerRegistry` changes (`refresh_tower_palette`).
 - Is tested with `tower_app()`, `spawn_tower()`, `select_tower()` and
   `reload_tuning()` from `test_helpers.rs`.
+
+### Shared tower rules
+
+The rules of every tower are in `src/tower/stats.ron`: `TowerRules`
+(`src/tower/tuning.rs`), which `TowerPlugin` loads. They are the tables of
+the `Primary` (U) and `Magnet` (M) upgrades, `hp_per_cost`, and the repair
+and sell rates. A table that one tower uses alone is in that tower's file:
+Chain Lightning's `primary.arc_range`, the Mortar's `reload_upgrade`.
+
+- **A table applies from the next action, on every tower.** Upgrades,
+  repairs, sales and the upgrade panel read the tables when they happen,
+  so a reload also changes them for towers placed before it.
+  `hp_per_cost` is a spawn value: it applies to towers placed after it.
+- **Upgrades use ratio math** (`live *= new[t + 1] / new[t]`), so a tower
+  upgraded after a multiplier change ends between the old curve and the
+  new one. To judge a new curve, place a new tower.
+- **The number of tiers stays in Rust** (`UpgradeKind::MAX_TIER`), and
+  `validate()` checks each table against it: `require_multipliers` (an
+  entry per tier, `MAX_TIER + 1`, the first 1.0, each above 0) and
+  `require_costs` (an entry per upgrade, `MAX_TIER`).
+- **A cost takes its table.** `UpgradeKind::Tuning` is the file of a
+  track's tables, and `UpgradeKind::cost(tuning, tier, base_cost)` reads
+  it: `apply_track_upgrade::<K>` passes `Tuned<K::Tuning>`, and a panel
+  section reads it from the world.
+- **The panel shows a reload at once.** `update_upgrade_panel` rebuilds
+  when `Tuned<TowerRules>` or `TowerRegistry` changes (a tower file reload
+  changes the registry), and the next-tier previews
+  (`rebuild_common_stats`, `rebuild_chain_panel_stats`) rebuild on a
+  reload of the file they read.
+- A test app without `TowerPlugin` that runs upgrades, repairs, sales or
+  the panel calls `insert_tower_rules()` (`test_helpers.rs`);
+  `tower_rules()` gives the shipped values.
 
 ## Gameplay Records
 
