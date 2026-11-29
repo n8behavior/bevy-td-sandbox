@@ -2,7 +2,7 @@
 //! tower's [`TowerRecord`].
 //!
 //! ```text
-//! KILLS 12  DMG 840  TAKEN 60
+//! KILLS 12.4  DMG 840  TAKEN 60
 //! COST 150  RETURN 95  NET -55
 //! PAID OFF: wave 7
 //! ```
@@ -38,8 +38,8 @@ pub struct TowerStatsRow {
 /// Which combat numbers a tower's first stats line shows.
 #[derive(Clone, Copy, Debug)]
 pub struct StatsLayout {
-    /// A `SlowOnHit` tower shows its slow time instead of its kills and
-    /// damage.
+    /// A `SlowOnHit` tower shows its slow time instead of its kill points
+    /// and damage.
     pub slows: bool,
     /// A tower with `TowerHealth` shows the damage it took.
     pub takes_damage: bool,
@@ -51,7 +51,7 @@ pub fn stats_lines(record: &TowerRecord, layout: StatsLayout) -> [String; 3] {
         vec![format!("SLOWED {:.0}s", record.slow_secs)]
     } else {
         vec![
-            format!("KILLS {}", record.kills),
+            format!("KILLS {:.1}", record.kill_points),
             format!("DMG {:.0}", record.damage_dealt),
         ]
     };
@@ -156,7 +156,7 @@ mod tests {
 
     use super::*;
     use crate::pile::resources::PileScrap;
-    use crate::records::{DamageDealt, DamageSource, TowerPlaced};
+    use crate::records::{DamageDealt, DamageSource, EnemyKilled, TowerPlaced};
     use crate::states::{GameState, PlayPhase};
     use crate::stats::StatsPlugin;
     use crate::test_helpers::{insert_tower_rules, make_test_stats, ui_app};
@@ -191,7 +191,7 @@ mod tests {
     #[test]
     fn a_gun_that_has_not_paid_off_shows_a_negative_net() {
         let record = TowerRecord {
-            kills: 12,
+            kill_points: 12.38,
             damage_dealt: 840.4,
             damage_taken: 60.0,
             invested: 120,
@@ -202,11 +202,28 @@ mod tests {
         assert_eq!(
             stats_lines(&record, GUN_LAYOUT),
             [
-                "KILLS 12  DMG 840  TAKEN 60",
+                "KILLS 12.4  DMG 840  TAKEN 60",
                 "COST 150  RETURN 95  NET -55",
                 "PAID OFF: not yet",
             ]
         );
+    }
+
+    #[test]
+    fn kill_points_show_one_decimal() {
+        for (points, shown) in [
+            (0.0, "KILLS 0.0"),
+            (1.0 / 3.0, "KILLS 0.3"),
+            (2.96, "KILLS 3.0"),
+            (41.0, "KILLS 41.0"),
+        ] {
+            let record = TowerRecord {
+                kill_points: points,
+                ..TowerRecord::new(GUN)
+            };
+            let combat = &stats_lines(&record, GUN_LAYOUT)[0];
+            assert!(combat.starts_with(&format!("{shown}  DMG")), "{combat}");
+        }
     }
 
     #[test]
@@ -358,7 +375,7 @@ mod tests {
         assert_eq!(
             texts,
             [
-                "KILLS 0  DMG 0  TAKEN 0",
+                "KILLS 0.0  DMG 0  TAKEN 0",
                 "COST 50  RETURN 0  NET -50",
                 "PAID OFF: not yet",
             ]
@@ -420,6 +437,30 @@ mod tests {
         for _ in 0..5 {
             app.update();
         }
-        assert_eq!(rows(&mut app)[0].1, "KILLS 0  DMG 20  TAKEN 0");
+        assert_eq!(rows(&mut app)[0].1, "KILLS 0.0  DMG 20  TAKEN 0");
+    }
+
+    #[test]
+    fn the_open_panel_shows_the_guns_share_of_a_kill_that_another_tower_finished() {
+        let mut app = panel_app();
+        inspect_gun(&mut app);
+        let other = DamageSource::Tower(TowerId {
+            kind: "Railgun",
+            serial: 1,
+            cell: IVec2::new(9, 9),
+        });
+
+        app.world_mut().write_message(EnemyKilled {
+            enemy: Entity::PLACEHOLDER,
+            kind: Some("Brute"),
+            killer: Some(other),
+            shares: vec![(DamageSource::Tower(GUN), 2.0 / 3.0), (other, 1.0 / 3.0)],
+            loot: 30,
+        });
+        for _ in 0..6 {
+            app.update();
+        }
+
+        assert_eq!(rows(&mut app)[0].1, "KILLS 0.7  DMG 0  TAKEN 0");
     }
 }

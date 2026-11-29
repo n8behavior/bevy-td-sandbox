@@ -380,11 +380,15 @@ Gameplay facts follow "Events vs Messages" above:
   `EnemyDamageSystems`. `check_enemy_death` runs after that set.
 - The records, and what writes each one:
   - `DamageDealt`: `damage_enemy`, for each hit. A hit that removes health
-    also sets the enemy's `LastDamagedBy`.
+    also sets the enemy's `LastDamagedBy`, and adds that health to its
+    source in the enemy's `DamageLedger`.
   - `EnemyKilled`: `check_enemy_death`. The killer is the `LastDamagedBy`:
-    the hit that took the last health, not a later hit at 0 HP.
+    the hit that took the last health, not a later hit at 0 HP. The
+    `shares` are the `DamageLedger`'s: each source's health removed over
+    the total, so they add up to 1. `TowerRecords` adds them to each
+    tower's `kill_points`; diagnostics count the killer.
   - `ScrapCollected`: `scrap_magnet_collect`, with `Collector::Pile` or
-    `Collector::Tower(id)`, and the drop's `dropped_by` (the kill's credit).
+    `Collector::Tower(id)`, and the drop's `dropped_by` (the killer).
   - `ScrapStolen`: `enemy_reached_pile`, once per thief, 0 from an empty pile.
   - `TowerDamaged`: `attacks_towers_system`, for each attack on a tower.
   - `TowerPlaced` and `TowerSold`: `confirm_tower_placement` and

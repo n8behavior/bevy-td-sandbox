@@ -28,7 +28,7 @@ use crate::records::DamageSource;
 
 /// Marker for any active enemy entity.
 #[derive(Component)]
-#[require(LastDamagedBy)]
+#[require(LastDamagedBy, DamageLedger)]
 pub struct Enemy;
 
 /// Blueprint name copied onto the entity at spawn time. Observers that need
@@ -55,6 +55,39 @@ pub struct Health {
 /// `DeathAnimation` ends, so `EnemyDied` observers can read it.
 #[derive(Component, Default, Clone, Copy, Debug)]
 pub struct LastDamagedBy(pub Option<DamageSource>);
+
+/// The health each source removed from the enemy, after armor and without
+/// overkill, in the order the sources first hit it. Added to by
+/// `enemy::damage::damage_enemy` on each hit that removes health; every
+/// enemy has one (`Enemy` requires it). `check_enemy_death` copies its
+/// [`Self::shares`] into the `EnemyKilled` record.
+#[derive(Component, Default, Clone, Debug)]
+pub struct DamageLedger(Vec<(DamageSource, f32)>);
+
+impl DamageLedger {
+    /// Adds `dealt` to the health that `source` removed.
+    pub fn add(&mut self, source: DamageSource, dealt: f32) {
+        match self.0.iter_mut().find(|(known, _)| *known == source) {
+            Some((_, total)) => *total += dealt,
+            None => self.0.push((source, dealt)),
+        }
+    }
+
+    /// Each source's share of the kill: the health it removed divided by the
+    /// health all sources removed. The shares add up to 1, also for an
+    /// enemy that regenerated, whose sources removed more than its max HP.
+    /// Empty if nothing removed health.
+    pub fn shares(&self) -> Vec<(DamageSource, f32)> {
+        let total: f32 = self.0.iter().map(|(_, dealt)| dealt).sum();
+        if total <= 0.0 {
+            return Vec::new();
+        }
+        self.0
+            .iter()
+            .map(|&(source, dealt)| (source, dealt / total))
+            .collect()
+    }
+}
 
 /// Movement speed. `current` is what `enemy_movement` consumes each tick;
 /// `apply_slow_effects` resets it from `base` and applies any active slow.

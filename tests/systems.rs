@@ -4636,7 +4636,7 @@ fn projectile_kill_writes_enemy_killed() {
 
     let kills = read_messages::<EnemyKilled>(&app);
     assert_eq!(kills.len(), 1, "{kills:?}");
-    let kill = kills[0];
+    let kill = &kills[0];
     assert_eq!(kill.enemy, enemy);
     assert_eq!(kill.kind, Some("Runner"));
     assert_eq!(kill.killer, Some(DamageSource::Tower(id)));
@@ -4723,6 +4723,13 @@ fn radioactive_terrain_gets_the_kill_it_finishes() {
         kills[0].killer,
         Some(DamageSource::Terrain(Terrain::Radioactive))
     );
+    // The radiation took only the last 1 HP of 10, so its share is 0.1.
+    let shares = &kills[0].shares;
+    assert_eq!(shares.len(), 2, "{shares:?}");
+    assert_eq!(shares[0].0, tower);
+    assert_close(shares[0].1, 0.9, "the tower's share");
+    assert_eq!(shares[1].0, DamageSource::Terrain(Terrain::Radioactive));
+    assert_close(shares[1].1, 0.1, "the radiation's share");
 }
 
 #[test]
@@ -5621,12 +5628,95 @@ fn a_scrap_guns_projectile_kill_shows_in_its_record() {
     app.update();
 
     let record = tower_record(&app, &id);
-    assert_eq!(record.kills, 1);
+    assert_close(record.kill_points, 1.0, "the only tower that damaged it");
     assert_close(
         record.damage_dealt,
         12.0,
         "the health it took, not the overkill",
     );
+}
+
+#[test]
+fn two_towers_that_kill_an_enemy_together_share_the_kill_by_their_damage() {
+    let mut app = kill_app();
+    add_tower_records(&mut app);
+    insert_pile(&mut app, 0);
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+        100,
+    )))
+    .add_systems(
+        Update,
+        (turret_state_machine, chain_lightning_fire).before(projectile_movement),
+    );
+    let gun_id = TowerId {
+        kind: "ScrapGun",
+        serial: 1,
+        cell: IVec2::new(0, 0),
+    };
+    let chain_id = TowerId {
+        kind: "Chain Lightning",
+        serial: 1,
+        cell: IVec2::new(0, 2),
+    };
+    // A gun at the origin that shoots 30 a second, and Chain Lightning
+    // above it that strikes 20 every 2 s, from the first update.
+    TowerBuilder::turret()
+        .damage(30.0)
+        .id(gun_id)
+        .spawn(&mut app);
+    let chain = TowerBuilder::new()
+        .at(Vec3::new(0.0, 40.0, 0.0))
+        .id(chain_id)
+        .spawn(&mut app);
+    app.world_mut().entity_mut(chain).insert((
+        ChainLightning {
+            damage: Damage(20.0),
+            primary_range: Range(90.0),
+            arc_range: 60.0,
+            damage_falloff: 0.7,
+        },
+        ChainCooldown::new(2.0),
+        TargetingMode::Closest,
+    ));
+    for tower in [gun_id, chain_id] {
+        app.world_mut()
+            .write_message(TowerPlaced { tower, cost: 50 });
+    }
+    // Straight ahead of the gun, so it is already aimed.
+    EnemyBuilder::new()
+        .health(100.0, 100.0)
+        .named("Brute")
+        .with_sprite()
+        .at(Vec3::new(50.0, 0.0, 0.0))
+        .spawn(&mut app);
+
+    let mut kills = Vec::new();
+    for _ in 0..60 {
+        app.update();
+        kills = read_messages::<EnemyKilled>(&app);
+        if !kills.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(kills.len(), 1, "the towers should kill the enemy");
+
+    let gun = tower_record(&app, &gun_id);
+    let chain = tower_record(&app, &chain_id);
+    assert!(
+        gun.damage_dealt > 0.0 && chain.damage_dealt > 0.0,
+        "both damaged it: {} and {}",
+        gun.damage_dealt,
+        chain.damage_dealt
+    );
+    let total = gun.damage_dealt + chain.damage_dealt;
+    assert_close(total, 100.0, "together they took its 100 HP");
+    assert_close(gun.kill_points, gun.damage_dealt / total, "the gun's share");
+    assert_close(
+        chain.kill_points,
+        chain.damage_dealt / total,
+        "Chain Lightning's share",
+    );
+    assert_close(gun.kill_points + chain.kill_points, 1.0, "one kill");
 }
 
 /// `pickup_app` that also counts the tower records, and lets drops expire.
@@ -5717,7 +5807,7 @@ fn an_expired_drop_returns_nothing() {
 
     assert_eq!(drops.iter(app.world()).count(), 0, "the drop expired");
     let record = tower_record(&app, &RETURN_GUN);
-    assert_eq!(record.kills, 1);
+    assert_close(record.kill_points, 1.0, "the only tower that damaged it");
     assert_eq!(record.returned, 0);
 }
 

@@ -9,7 +9,8 @@
 //! The records, and the code that writes each one:
 //!
 //! - [`DamageDealt`]: `enemy::damage::damage_enemy`, for each hit on an enemy.
-//! - [`EnemyKilled`]: `check_enemy_death`, with the source of the killing blow.
+//! - [`EnemyKilled`]: `check_enemy_death`, with the source of the killing
+//!   blow and the share of each source that damaged the enemy.
 //! - [`ScrapCollected`]: `scrap_magnet_collect`, for each drop picked up.
 //! - [`ScrapStolen`]: `enemy_reached_pile`, each time a thief reaches the pile.
 //! - [`TowerDamaged`]: `attacks_towers_system`, for each attack on a tower.
@@ -59,9 +60,12 @@ pub struct DamageDealt {
 ///
 /// The killer is the source of the hit that took the enemy's last health
 /// (`enemy::components::LastDamagedBy`). A later hit on an enemy already at
-/// 0 HP deals nothing, so it doesn't take the kill. Assists can be computed
-/// from the enemy's `DamageDealt` records.
-#[derive(Message, Clone, Copy, Debug)]
+/// 0 HP deals nothing, so it doesn't take the kill.
+///
+/// The kill is also shared between every source that damaged the enemy,
+/// in proportion to the health each removed
+/// (`enemy::components::DamageLedger`).
+#[derive(Message, Clone, Debug)]
 pub struct EnemyKilled {
     pub enemy: Entity,
     /// The enemy's `EnemyName`.
@@ -69,6 +73,12 @@ pub struct EnemyKilled {
     /// `None` only if nothing ever damaged it, e.g. a test that sets
     /// `Health`.
     pub killer: Option<DamageSource>,
+    /// Each source's share of the kill, in the order the sources first hit:
+    /// the health it removed divided by the health all of them removed. The
+    /// shares add up to 1, also for an enemy that regenerated. Terrain keeps
+    /// its share, so the shares of towers can add up to less. Empty when
+    /// `killer` is `None`.
+    pub shares: Vec<(DamageSource, f32)>,
     /// `LootValue` plus `StolenScrap`: the value of its drop.
     pub loot: u32,
 }

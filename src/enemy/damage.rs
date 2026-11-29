@@ -5,7 +5,7 @@ use bevy::prelude::*;
 
 use crate::records::{DamageDealt, DamageSource};
 
-use super::components::{Health, LastDamagedBy};
+use super::components::{DamageLedger, Health, LastDamagedBy};
 
 /// Every system that damages enemies, directly or through the observers of
 /// a trigger it fires (projectile hits, Chain Lightning, radioactive
@@ -24,13 +24,16 @@ pub struct EnemyDamageSystems;
 /// through. Sources that ignore armor pass `None`. `kind` is the enemy's
 /// `EnemyName`, copied into the record.
 ///
-/// A hit that removes health sets `last_damaged_by` to `source`. A hit on an
-/// enemy already at 0 HP removes none, so the killing blow keeps the kill.
+/// A hit that removes health sets `last_damaged_by` to `source`, and adds
+/// the health it removed to `source` in `ledger`. A hit on an enemy already
+/// at 0 HP removes none, so the killing blow keeps the kill, and the hit
+/// gets no share of it.
 pub fn damage_enemy(
     target: Entity,
     kind: Option<&'static str>,
     health: &mut Health,
     last_damaged_by: &mut LastDamagedBy,
+    ledger: &mut DamageLedger,
     armor: Option<f32>,
     raw: f32,
     source: DamageSource,
@@ -44,6 +47,7 @@ pub fn damage_enemy(
     health.current -= effective;
     if dealt > 0.0 {
         last_damaged_by.0 = Some(source);
+        ledger.add(source, dealt);
     }
 
     let record = DamageDealt {
@@ -60,10 +64,18 @@ pub fn damage_enemy(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
+    use crate::camera::components::ScreenShake;
+    use crate::enemy::components::{Armor, Enemy, Regeneration};
+    use crate::enemy::systems::{check_enemy_death, regeneration_system};
+    use crate::records::EnemyKilled;
     use crate::terrain::components::Terrain;
+    use crate::test_helpers::{enemy_app, read_messages, spawn_enemy, test_app};
     use crate::tower::components::TowerId;
     use bevy::ecs::system::RunSystemOnce;
+    use bevy::time::TimeUpdateStrategy;
 
     const SOURCE: DamageSource = DamageSource::Terrain(Terrain::Radioactive);
 
@@ -74,19 +86,25 @@ mod tests {
         cell: IVec2::ZERO,
     });
 
+    /// The health `EARLIER` removed before the hit under test.
+    const EARLIER_DEALT: f32 = 30.0;
+
     /// What one `damage_enemy` call did to an enemy.
     struct Outcome {
         returned: DamageDealt,
         written: Vec<DamageDealt>,
         health_after: f32,
         last_damaged_by: Option<DamageSource>,
+        shares: Vec<(DamageSource, f32)>,
     }
 
     /// Call `damage_enemy` once on an enemy at `current` HP, last damaged
-    /// by `EARLIER`.
+    /// by `EARLIER`, which removed `EARLIER_DEALT`.
     fn hit(current: f32, armor: Option<f32>, raw: f32) -> Outcome {
         let mut world = World::new();
         world.init_resource::<Messages<DamageDealt>>();
+        let mut ledger = DamageLedger::default();
+        ledger.add(EARLIER, EARLIER_DEALT);
         let enemy = world
             .spawn((
                 Health {
@@ -94,19 +112,21 @@ mod tests {
                     max: 100.0,
                 },
                 LastDamagedBy(Some(EARLIER)),
+                ledger,
             ))
             .id();
 
         let returned = world
             .run_system_once(
-                move |mut enemies: Query<(&mut Health, &mut LastDamagedBy)>,
+                move |mut enemies: Query<(&mut Health, &mut LastDamagedBy, &mut DamageLedger)>,
                       mut records: MessageWriter<DamageDealt>| {
-                    let (mut health, mut last) = enemies.get_mut(enemy).unwrap();
+                    let (mut health, mut last, mut ledger) = enemies.get_mut(enemy).unwrap();
                     damage_enemy(
                         enemy,
                         Some("Brute"),
                         &mut health,
                         &mut last,
+                        &mut ledger,
                         armor,
                         raw,
                         SOURCE,
@@ -123,6 +143,7 @@ mod tests {
             written,
             health_after: world.get::<Health>(enemy).unwrap().current,
             last_damaged_by: world.get::<LastDamagedBy>(enemy).unwrap().0,
+            shares: world.get::<DamageLedger>(enemy).unwrap().shares(),
         }
     }
 
@@ -234,5 +255,179 @@ mod tests {
     fn hit_at_zero_hp_leaves_the_killing_blow() {
         assert_eq!(hit(0.0, None, 8.0).last_damaged_by, Some(EARLIER));
         assert_eq!(hit(-3.0, Some(5.0), 20.0).last_damaged_by, Some(EARLIER));
+    }
+
+    /// Asserts each source of `actual`, in order, and its share, to 1e-5.
+    fn assert_shares(actual: &[(DamageSource, f32)], expected: &[(DamageSource, f32)]) {
+        assert_eq!(actual.len(), expected.len(), "shares {actual:?}");
+        for ((source, share), (want_source, want)) in actual.iter().zip(expected) {
+            assert_eq!(source, want_source, "shares {actual:?}");
+            assert!(
+                (share - want).abs() < 1e-5,
+                "{source:?}: share {share}, want {want}"
+            );
+        }
+    }
+
+    #[test]
+    fn hit_that_removes_health_adds_it_to_the_ledger() {
+        // 25 after EARLIER's 30.
+        assert_shares(
+            &hit(100.0, None, 25.0).shares,
+            &[(EARLIER, 30.0 / 55.0), (SOURCE, 25.0 / 55.0)],
+        );
+        // The lethal hit adds the 10 HP it removed, not its overkill.
+        assert_shares(
+            &hit(10.0, None, 25.0).shares,
+            &[(EARLIER, 0.75), (SOURCE, 0.25)],
+        );
+    }
+
+    #[test]
+    fn hit_at_zero_hp_adds_nothing_to_the_ledger() {
+        assert_shares(&hit(0.0, None, 8.0).shares, &[(EARLIER, 1.0)]);
+        assert_shares(&hit(-3.0, Some(5.0), 20.0).shares, &[(EARLIER, 1.0)]);
+    }
+
+    #[test]
+    fn an_empty_ledger_has_no_shares() {
+        assert!(DamageLedger::default().shares().is_empty());
+    }
+
+    // -- the shares of a kill --
+
+    const TOWER_A: DamageSource = DamageSource::Tower(TowerId {
+        kind: "ScrapGun",
+        serial: 2,
+        cell: IVec2::new(2, 2),
+    });
+    const TOWER_B: DamageSource = DamageSource::Tower(TowerId {
+        kind: "Railgun",
+        serial: 1,
+        cell: IVec2::new(6, 2),
+    });
+
+    /// Hits `enemy` for `raw` from `source`, through its armor, as a damage
+    /// system does, and returns the record.
+    fn damage(app: &mut App, enemy: Entity, source: DamageSource, raw: f32) -> DamageDealt {
+        app.world_mut()
+            .run_system_once(
+                move |mut enemies: Query<
+                    (
+                        &mut Health,
+                        &mut LastDamagedBy,
+                        &mut DamageLedger,
+                        Option<&Armor>,
+                    ),
+                    With<Enemy>,
+                >,
+                      mut records: MessageWriter<DamageDealt>| {
+                    let (mut health, mut last, mut ledger, armor) = enemies.get_mut(enemy).unwrap();
+                    damage_enemy(
+                        enemy,
+                        None,
+                        &mut health,
+                        &mut last,
+                        &mut ledger,
+                        armor.map(|a| a.reduction),
+                        raw,
+                        source,
+                        &mut records,
+                    )
+                },
+            )
+            .unwrap()
+    }
+
+    /// The one `EnemyKilled` record written so far.
+    fn the_kill(app: &App) -> EnemyKilled {
+        let kills = read_messages::<EnemyKilled>(app);
+        assert_eq!(kills.len(), 1, "{kills:?}");
+        kills.into_iter().next().unwrap()
+    }
+
+    #[test]
+    fn two_towers_that_deal_150_and_50_to_a_200_hp_enemy_get_0_75_and_0_25() {
+        let mut app = test_app();
+        app.add_systems(Update, check_enemy_death);
+        let enemy = app
+            .world_mut()
+            .spawn((
+                Enemy,
+                Health {
+                    current: 200.0,
+                    max: 200.0,
+                },
+            ))
+            .id();
+
+        for _ in 0..3 {
+            damage(&mut app, enemy, TOWER_A, 50.0);
+        }
+        // B's hit takes the last 50 HP; its overkill is no one's.
+        let lethal = damage(&mut app, enemy, TOWER_B, 80.0);
+        assert_eq!(lethal.dealt, 50.0);
+        app.update();
+
+        let kill = the_kill(&app);
+        assert_eq!(kill.killer, Some(TOWER_B), "the last hit");
+        assert_shares(&kill.shares, &[(TOWER_A, 0.75), (TOWER_B, 0.25)]);
+    }
+
+    #[test]
+    fn the_shares_of_a_boss_that_regenerated_still_add_up_to_1() {
+        let mut app = enemy_app();
+        // The Boss's death shakes the screen.
+        app.init_resource::<ScreenShake>()
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+                250,
+            )))
+            .add_systems(Update, (regeneration_system, check_enemy_death).chain());
+        let boss = spawn_enemy(&mut app, "Boss", 1);
+        assert!(app.world().get::<Regeneration>(boss).is_some());
+        let max = app.world().get::<Health>(boss).unwrap().max;
+
+        // A hit of `max` through the armor leaves the Boss a few HP, and it
+        // regenerates for 2 s.
+        let first = damage(&mut app, boss, TOWER_A, max);
+        let after_a = app.world().get::<Health>(boss).unwrap().current;
+        for _ in 0..9 {
+            app.update();
+        }
+        let regenerated = app.world().get::<Health>(boss).unwrap().current;
+        assert!(regenerated > after_a, "{regenerated} HP after {after_a}");
+        let last = damage(&mut app, boss, TOWER_B, max);
+        app.update();
+
+        let total = first.dealt + last.dealt;
+        assert!(total > max, "A and B removed {total} of {max} HP");
+        let kill = the_kill(&app);
+        assert_shares(
+            &kill.shares,
+            &[
+                (TOWER_A, first.dealt / total),
+                (TOWER_B, last.dealt / total),
+            ],
+        );
+        let sum: f32 = kill.shares.iter().map(|(_, share)| share).sum();
+        assert!((sum - 1.0).abs() < 1e-5, "the shares add up to {sum}");
+    }
+
+    #[test]
+    fn an_enemy_that_nothing_damaged_has_no_shares() {
+        let mut app = test_app();
+        app.add_systems(Update, check_enemy_death);
+        app.world_mut().spawn((
+            Enemy,
+            Health {
+                current: 0.0,
+                max: 50.0,
+            },
+        ));
+        app.update();
+
+        let kill = the_kill(&app);
+        assert_eq!(kill.killer, None);
+        assert!(kill.shares.is_empty(), "{:?}", kill.shares);
     }
 }

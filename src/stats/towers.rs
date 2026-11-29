@@ -64,16 +64,18 @@ pub struct TowerRecord {
     pub invested: u32,
     /// Scrap paid for repairs.
     pub repairs_spent: u32,
-    /// Scrap that reached the pile because of this tower: the drops of its
-    /// kills, whoever picked them up, and the drops of other kills that it
-    /// picked up. Each drop counts once.
+    /// Scrap that reached the pile because of this tower: the drops of the
+    /// enemies it gave the killing blow, whoever picked them up, and the
+    /// drops of other kills that it picked up. Each drop counts once.
     pub returned: u32,
     /// Scrap its sale returned to the pile.
     pub refund: u32,
     /// When [`Self::net`] first reached 0. Kept once set.
     pub paid_off: Option<RunMoment>,
-    /// Enemies it gave the killing blow.
-    pub kills: u32,
+    /// Its shares of the kills of the enemies it damaged
+    /// (`EnemyKilled::shares`): each kill is worth 1 point, shared by the
+    /// health each source removed. 50 damage on a 200 HP enemy is 0.25.
+    pub kill_points: f32,
     /// Health it removed from enemies, after armor, without overkill.
     pub damage_dealt: f32,
     /// Health enemies removed from it.
@@ -94,7 +96,7 @@ impl TowerRecord {
             returned: 0,
             refund: 0,
             paid_off: None,
-            kills: 0,
+            kill_points: 0.0,
             damage_dealt: 0.0,
             damage_taken: 0.0,
             slow_secs: 0.0,
@@ -196,12 +198,15 @@ impl TowerRecords {
         }
     }
 
-    /// Counts a kill for the tower that gave the killing blow.
+    /// Adds each tower's share of a kill to its kill points. A share of
+    /// terrain goes to no tower.
     pub fn count_kill(&mut self, kill: &EnemyKilled) {
-        if let Some(DamageSource::Tower(tower)) = kill.killer
-            && let Some(record) = self.0.get_mut(&tower)
-        {
-            record.kills += 1;
+        for &(source, share) in &kill.shares {
+            if let DamageSource::Tower(tower) = source
+                && let Some(record) = self.0.get_mut(&tower)
+            {
+                record.kill_points += share;
+            }
         }
     }
 
@@ -384,9 +389,71 @@ mod tests {
             enemy: Entity::PLACEHOLDER,
             kind: None,
             killer: Some(terrain),
+            shares: vec![(terrain, 1.0)],
             loot: 5,
         });
         assert_eq!(records.get(&gun).unwrap(), &before);
+    }
+
+    /// The kill of an enemy that `shares` damaged, finished by `killer`.
+    fn kill(killer: DamageSource, shares: Vec<(DamageSource, f32)>) -> EnemyKilled {
+        EnemyKilled {
+            enemy: Entity::PLACEHOLDER,
+            kind: Some("Brute"),
+            killer: Some(killer),
+            shares,
+            loot: 30,
+        }
+    }
+
+    #[test]
+    fn each_tower_adds_its_share_of_a_kill_to_its_kill_points() {
+        let gun = id("ScrapGun", 1);
+        let rail = id("Railgun", 2);
+        let mut records = placed(gun, 100);
+        records.count_placed(&TowerPlaced {
+            tower: rail,
+            cost: 150,
+        });
+        let (gun_source, rail_source) = (DamageSource::Tower(gun), DamageSource::Tower(rail));
+
+        // The Railgun's last hit doesn't take the whole kill.
+        records.count_kill(&kill(
+            rail_source,
+            vec![(gun_source, 0.75), (rail_source, 0.25)],
+        ));
+        assert_eq!(records.get(&gun).unwrap().kill_points, 0.75);
+        assert_eq!(records.get(&rail).unwrap().kill_points, 0.25);
+
+        records.count_kill(&kill(gun_source, vec![(gun_source, 1.0)]));
+        assert_eq!(records.get(&gun).unwrap().kill_points, 1.75);
+        assert_eq!(records.get(&rail).unwrap().kill_points, 0.25);
+    }
+
+    #[test]
+    fn a_share_of_radioactive_terrain_is_credited_to_no_tower() {
+        let gun = id("ScrapGun", 1);
+        let idle = id("Railgun", 2);
+        let mut records = placed(gun, 100);
+        records.count_placed(&TowerPlaced {
+            tower: idle,
+            cost: 150,
+        });
+        let gun_source = DamageSource::Tower(gun);
+        let terrain = DamageSource::Terrain(Terrain::Radioactive);
+
+        records.count_kill(&kill(gun_source, vec![(terrain, 0.6), (gun_source, 0.4)]));
+
+        assert_eq!(
+            records.get(&gun).unwrap().kill_points,
+            0.4,
+            "its own share, not terrain's"
+        );
+        assert_eq!(
+            records.get(&idle).unwrap().kill_points,
+            0.0,
+            "a tower that didn't damage the enemy"
+        );
     }
 
     #[test]

@@ -15,7 +15,7 @@ use bevy_northstar::prelude::*;
 use rand::{Rng, RngExt};
 
 use crate::common::constants::*;
-use crate::enemy::components::{Enemy, EnemyName, Health, LastDamagedBy, MoveSpeed};
+use crate::enemy::components::{DamageLedger, Enemy, EnemyName, Health, LastDamagedBy, MoveSpeed};
 use crate::enemy::damage::damage_enemy;
 use crate::grid::components::GridCell;
 use crate::grid::systems::world_to_grid;
@@ -363,6 +363,7 @@ pub fn apply_radioactive_damage(
             &Transform,
             &mut Health,
             &mut LastDamagedBy,
+            &mut DamageLedger,
             Option<&EnemyName>,
         ),
         With<Enemy>,
@@ -372,7 +373,7 @@ pub fn apply_radioactive_damage(
     time: Res<Time>,
     mut records: MessageWriter<DamageDealt>,
 ) {
-    for (entity, transform, mut health, mut last_damaged_by, name) in &mut enemies {
+    for (entity, transform, mut health, mut last_damaged_by, mut ledger, name) in &mut enemies {
         if terrain_at(transform.translation.truncate(), &terrain_map, &config)
             == Some(Terrain::Radioactive)
         {
@@ -381,6 +382,7 @@ pub fn apply_radioactive_damage(
                 name.map(|n| n.0),
                 &mut health,
                 &mut last_damaged_by,
+                &mut ledger,
                 None,
                 RADIOACTIVE_DPS * time.delta_secs(),
                 DamageSource::Terrain(Terrain::Radioactive),

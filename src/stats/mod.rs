@@ -12,11 +12,12 @@
 //! (`crate::records`) into it in `PostUpdate`:
 //!
 //! - `TowerPlaced`: starts the record, with the placement cost.
-//! - `DamageDealt` and `EnemyKilled`: the damage and the kills of a tower
-//!   source.
-//! - `ScrapCollected`: the return. A drop counts for the tower whose kill
-//!   made it, whoever picks it up, and for the tower that picks it up, once
-//!   for a tower that is both. An expired drop counts for no one.
+//! - `DamageDealt`: the damage of a tower source.
+//! - `EnemyKilled`: the kill points, each tower's share of the kill
+//!   (`EnemyKilled::shares`). A share of terrain goes to no tower.
+//! - `ScrapCollected`: the return. A drop counts for the tower that gave
+//!   the killing blow, whoever picks it up, and for the tower that picks it
+//!   up, once for a tower that is both. An expired drop counts for no one.
 //! - `TowerDamaged`: the damage taken, and rubble on the hit that destroys
 //!   the tower.
 //! - `TowerSold`: the refund, added to the return, and the status `Sold`.
@@ -198,6 +199,7 @@ mod tests {
             enemy,
             kind: Some("Runner"),
             killer: Some(DamageSource::Tower(A)),
+            shares: vec![(DamageSource::Tower(A), 1.0)],
             loot: 10,
         });
         app.world_mut().write_message(TowerDamaged {
@@ -219,14 +221,14 @@ mod tests {
 
         let a = tower_record(&app, &A);
         assert_eq!(a.damage_dealt, 12.0, "dealt, without overkill");
-        assert_eq!(a.kills, 1);
+        assert_eq!(a.kill_points, 1.0);
         assert_eq!(a.returned, 10, "the drop of its kill");
         assert_eq!(a.damage_taken, 0.0);
         assert_eq!(a.status, TowerStatus::Active);
 
         let b = tower_record(&app, &B);
         assert_eq!(b.damage_dealt, 0.0);
-        assert_eq!(b.kills, 0);
+        assert_eq!(b.kill_points, 0.0);
         assert_eq!(b.returned, 10, "the drop it picked up");
         assert_eq!(b.damage_taken, 25.0);
         assert_eq!(b.refund, 48);
@@ -253,6 +255,7 @@ mod tests {
             enemy: Entity::PLACEHOLDER,
             kind: Some("Shambler"),
             killer: Some(terrain),
+            shares: vec![(terrain, 1.0)],
             loot: 5,
         });
         app.update();
