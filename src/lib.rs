@@ -9,6 +9,7 @@ pub mod camera;
 pub mod common;
 #[cfg(feature = "dev")]
 pub mod dev;
+pub mod diagnostics;
 pub mod economy;
 pub mod endless;
 pub mod enemy;
@@ -32,6 +33,7 @@ pub mod test_helpers;
 use audio::GameAudioPlugin;
 use camera::CameraPlugin;
 use common::shapes::ShapesPlugin;
+use diagnostics::GameDiagnosticsPlugin;
 use economy::EconomyPlugin;
 use endless::EndlessPlugin;
 use enemy::EnemyPlugin;
@@ -90,7 +92,12 @@ pub fn run() {
         StatsPlugin,
         UIPlugin,
     ))
-    .add_plugins((RecordsPlugin, ParticlesPlugin, ShapesPlugin));
+    .add_plugins((
+        RecordsPlugin,
+        ParticlesPlugin,
+        ShapesPlugin,
+        GameDiagnosticsPlugin,
+    ));
     #[cfg(feature = "dev")]
     app.add_plugins(dev::DevPlugin);
     app.run();

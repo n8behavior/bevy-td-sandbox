@@ -63,7 +63,7 @@ pub fn log_pathfinding_failures(
 pub const NOT_MOVING_SECS: f32 = 5.0;
 
 /// Why an enemy is stuck, from [`stuck_reason`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StuckReason {
     /// bevy_northstar found no path to its goal (`PathfindingFailed`).
     Failed,
@@ -90,10 +90,13 @@ impl PathingItem<'_, '_> {
 }
 
 /// The stuck rule: why the enemy is stuck, or `None` when it is not.
-/// `check_stuck_enemies` and dev mode's Show pathing both use it.
+/// `check_stuck_enemies`, the per-wave diagnostics
+/// (`diagnostics::systems::check_stuck`) and dev mode's Show pathing all
+/// use it.
 ///
-/// `still_secs` is how long the enemy's cell has not changed. A caller that
-/// does not keep that time passes `None`, and gets no `NotMoving`.
+/// `still_secs` is how long the enemy's cell has not changed, from its
+/// `diagnostics::LastStep`. A caller that does not read that time passes
+/// `None`, and gets no `NotMoving`.
 pub fn stuck_reason(pathing: &PathingItem, still_secs: Option<f32>) -> Option<StuckReason> {
     if pathing.failed {
         Some(StuckReason::Failed)
@@ -109,8 +112,8 @@ pub fn stuck_reason(pathing: &PathingItem, still_secs: Option<f32>) -> Option<St
 /// Periodic check (every 2 s) for enemies stuck without any pathfinding state.
 ///
 /// It warns only about [`StuckReason::NoRoute`]: `log_pathfinding_failures`
-/// warns once about each failure, and this check keeps no time of the last
-/// cell change, which `NotMoving` needs.
+/// warns once about each failure, and the per-wave diagnostics report
+/// `NotMoving` with the other reasons.
 pub fn check_stuck_enemies(
     enemies: Query<(Entity, &AgentPos, &EnemyState, Pathing), With<Enemy>>,
     time: Res<Time>,
