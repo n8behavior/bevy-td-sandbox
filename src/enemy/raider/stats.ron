@@ -1,0 +1,17 @@
+// Raider: hunts towers instead of the pile. It attacks the nearest tower it
+// can reach from a cell beside it, and steals scrap when no tower is left.
+//
+// Each spawn reads these values; wave scaling multiplies health and speed.
+// A change applies to Raiders spawned after it, not to those on the field.
+(
+    health: 80.0, // hit points
+    speed: 55.0, // world units per second (a tile is 20)
+    loot: 25, // scrap dropped on death, and the most it steals
+    attack: (
+        damage: 25.0, // tower hit points per hit
+        cooldown: 1.125, // seconds between hits
+        // World units. At least 27.9: from a cell beside a tower (20) plus
+        // the wander offset (7 on each axis), it must reach the tower.
+        range: 30.0,
+    ),
+)

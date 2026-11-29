@@ -18,6 +18,8 @@ const TOTAL_WAVES: u32 = 20;
 const BOSS_WAVE_INTERVAL: u32 = 5;
 const RUNNER_UNLOCK_WAVE: u32 = 3;
 const BRUTE_UNLOCK_WAVE: u32 = 6;
+/// From here the maze is worth raiding, and the player has scrap to repair.
+const RAIDER_UNLOCK_WAVE: u32 = 8;
 const BASE_SPAWN_INTERVAL: f32 = 1.5;
 const MIN_SPAWN_INTERVAL: f32 = 0.3;
 const SPAWN_INTERVAL_DECREASE: f32 = 0.05;
@@ -208,6 +210,13 @@ pub fn generate_waves() -> Vec<WaveConfig> {
             });
         }
 
+        if wave_num >= RAIDER_UNLOCK_WAVE {
+            enemies.push(WaveEnemy {
+                enemy_blueprint: "Raider",
+                count: (base_count / 8).max(1),
+            });
+        }
+
         let spawn_interval =
             (BASE_SPAWN_INTERVAL - i as f32 * SPAWN_INTERVAL_DECREASE).max(MIN_SPAWN_INTERVAL);
 
@@ -329,6 +338,32 @@ mod tests {
             "spawn interval should be clamped at {MIN_SPAWN_INTERVAL}, got {}",
             last_non_boss.spawn_interval
         );
+    }
+
+    /// How many Raiders wave `wave_num` (from 1) brings.
+    fn raiders_in(waves: &[WaveConfig], wave_num: usize) -> u32 {
+        waves[wave_num - 1]
+            .enemies
+            .iter()
+            .filter(|e| e.enemy_blueprint == "Raider")
+            .map(|e| e.count)
+            .sum()
+    }
+
+    #[test]
+    fn raiders_come_from_wave_8_on_non_boss_waves() {
+        let waves = generate_waves();
+        for wave_num in 1..=7 {
+            assert_eq!(raiders_in(&waves, wave_num), 0, "wave {wave_num}");
+        }
+        for wave_num in [5, 10, 15, 20] {
+            assert_eq!(raiders_in(&waves, wave_num), 0, "boss wave {wave_num}");
+        }
+        assert_eq!(raiders_in(&waves, 8), 2);
+        assert_eq!(raiders_in(&waves, 19), 5);
+        for wave_num in (8..=19).filter(|n| n % 5 != 0) {
+            assert!(raiders_in(&waves, wave_num) >= 2, "wave {wave_num}");
+        }
     }
 
     #[test]

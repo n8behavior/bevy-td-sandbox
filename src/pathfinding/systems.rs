@@ -3,11 +3,14 @@ use bevy::prelude::*;
 use bevy_northstar::prelude::*;
 
 use super::GridChanged;
-use crate::enemy::components::{Enemy, EnemyState};
+use crate::enemy::components::{Enemy, EnemyName, EnemyState, Engaged};
 use crate::pile::resources::{EdgeCells, PileState};
 use crate::pile::systems::{nearest_edge_cell, nearest_pile_cell};
 
-/// Observer handler for [`GridChanged`]: recalculates paths for all enemies.
+/// Observer handler for [`GridChanged`]: recalculates the paths of the
+/// enemies with an `EnemyState`, the scrap stealers. A Raider that hunts
+/// towers has none, and chooses again in its own observer
+/// (`enemy::raider::systems::retarget_on_grid_change`).
 pub fn on_grid_changed(
     _trigger: On<GridChanged>,
     commands: Commands,
@@ -45,13 +48,27 @@ pub fn recalculate_enemy_paths(
     }
 }
 
+/// How a pathfinding warning names an enemy: its kind, its entity, and its
+/// `EnemyState` when it has one (a hunting Raider has none).
+fn describe(entity: Entity, name: Option<&EnemyName>, state: Option<&EnemyState>) -> String {
+    let kind = name.map_or("enemy", |name| name.0);
+    match state {
+        Some(state) => format!("{kind} {entity:?} {state:?}"),
+        None => format!("{kind} {entity:?}"),
+    }
+}
+
 /// Warn once per enemy when bevy_northstar marks pathfinding as failed.
 pub fn log_pathfinding_failures(
-    enemies: Query<(Entity, &AgentPos, &EnemyState), (With<Enemy>, Added<PathfindingFailed>)>,
+    enemies: Query<
+        (Entity, &AgentPos, Option<&EnemyName>, Option<&EnemyState>),
+        (With<Enemy>, Added<PathfindingFailed>),
+    >,
 ) {
-    for (entity, agent_pos, state) in &enemies {
+    for (entity, agent_pos, name, state) in &enemies {
         warn!(
-            "PathfindingFailed: {entity:?} at {:?} state={state:?}",
+            "PathfindingFailed: {} at {:?}",
+            describe(entity, name, state),
             agent_pos.0
         );
     }
@@ -77,6 +94,8 @@ pub enum StuckReason {
 #[derive(QueryData)]
 pub struct Pathing {
     pub failed: Has<PathfindingFailed>,
+    /// It stands still on purpose (`Engaged`).
+    pub engaged: Has<Engaged>,
     pub pathfind: Option<&'static Pathfind>,
     pub path: Option<&'static Path>,
     pub next_pos: Option<&'static NextPos>,
@@ -87,20 +106,29 @@ impl PathingItem<'_, '_> {
     pub fn has_route(&self) -> bool {
         self.next_pos.is_some() || self.path.is_some_and(|path| !path.is_empty())
     }
+
+    /// Whether it has none of `Pathfind`, `Path` and `NextPos`.
+    pub fn is_idle(&self) -> bool {
+        self.pathfind.is_none() && self.path.is_none() && self.next_pos.is_none()
+    }
 }
 
 /// The stuck rule: why the enemy is stuck, or `None` when it is not.
 /// `check_stuck_enemies`, the per-wave diagnostics
 /// (`diagnostics::systems::check_stuck`) and dev mode's Show pathing all
-/// use it.
+/// use it. It reads no `EnemyState`, so it covers every enemy.
+///
+/// An `Engaged` enemy stands still on purpose, so it is never stuck.
 ///
 /// `still_secs` is how long the enemy's cell has not changed, from its
 /// `diagnostics::LastStep`. A caller that does not read that time passes
 /// `None`, and gets no `NotMoving`.
 pub fn stuck_reason(pathing: &PathingItem, still_secs: Option<f32>) -> Option<StuckReason> {
-    if pathing.failed {
+    if pathing.engaged {
+        None
+    } else if pathing.failed {
         Some(StuckReason::Failed)
-    } else if pathing.pathfind.is_none() && pathing.path.is_none() && pathing.next_pos.is_none() {
+    } else if pathing.is_idle() {
         Some(StuckReason::NoRoute)
     } else if pathing.has_route() && still_secs.is_some_and(|secs| secs >= NOT_MOVING_SECS) {
         Some(StuckReason::NotMoving)
@@ -115,7 +143,16 @@ pub fn stuck_reason(pathing: &PathingItem, still_secs: Option<f32>) -> Option<St
 /// warns once about each failure, and the per-wave diagnostics report
 /// `NotMoving` with the other reasons.
 pub fn check_stuck_enemies(
-    enemies: Query<(Entity, &AgentPos, &EnemyState, Pathing), With<Enemy>>,
+    enemies: Query<
+        (
+            Entity,
+            &AgentPos,
+            Option<&EnemyName>,
+            Option<&EnemyState>,
+            Pathing,
+        ),
+        With<Enemy>,
+    >,
     time: Res<Time>,
     mut timer: Local<Option<Timer>>,
 ) {
@@ -125,10 +162,11 @@ pub fn check_stuck_enemies(
         return;
     }
 
-    for (entity, pos, state, pathing) in &enemies {
+    for (entity, pos, name, state, pathing) in &enemies {
         if stuck_reason(&pathing, None) == Some(StuckReason::NoRoute) {
             warn!(
-                "STUCK {entity:?} at {:?} {state:?} — no Pathfind/Path/NextPos",
+                "STUCK {} at {:?} — no Pathfind/Path/NextPos",
+                describe(entity, name, state),
                 pos.0
             );
         }
@@ -294,6 +332,7 @@ mod tests {
     fn no_pathing<'w, 's>() -> PathingItem<'w, 's> {
         PathingItem {
             failed: false,
+            engaged: false,
             pathfind: None,
             path: None,
             next_pos: None,
@@ -313,10 +352,44 @@ mod tests {
 
     #[test]
     fn stuck_reason_no_route() {
+        // The rule reads no `EnemyState`: a hunting Raider, which has none,
+        // is stuck the same way.
         assert_eq!(
             stuck_reason(&no_pathing(), None),
             Some(StuckReason::NoRoute)
         );
+    }
+
+    #[test]
+    fn stuck_reason_engaged_is_never_stuck() {
+        let engaged = PathingItem {
+            engaged: true,
+            ..no_pathing()
+        };
+        assert_eq!(stuck_reason(&engaged, None), None, "no route");
+        assert_eq!(stuck_reason(&engaged, Some(60.0)), None, "standing still");
+
+        let failed = PathingItem {
+            failed: true,
+            ..engaged
+        };
+        assert_eq!(stuck_reason(&failed, None), None, "a stale failure");
+    }
+
+    #[test]
+    fn describe_names_the_kind_and_the_state_when_there_is_one() {
+        let enemy = Entity::from_raw_u32(7).unwrap();
+        let raider = EnemyName("Raider");
+        assert_eq!(
+            describe(enemy, Some(&raider), None),
+            format!("Raider {enemy:?}")
+        );
+        let runner = EnemyName("Runner");
+        assert_eq!(
+            describe(enemy, Some(&runner), Some(&EnemyState::Fleeing)),
+            format!("Runner {enemy:?} Fleeing")
+        );
+        assert_eq!(describe(enemy, None, None), format!("enemy {enemy:?}"));
     }
 
     #[test]

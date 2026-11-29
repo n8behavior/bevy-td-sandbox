@@ -25,6 +25,8 @@ use bevy_td_sandbox::endless::systems::endless_check_game_over;
 use bevy_td_sandbox::endless::systems::endless_spawn_enemies;
 use bevy_td_sandbox::enemy::EnemyPlugin;
 use bevy_td_sandbox::enemy::components::*;
+use bevy_td_sandbox::enemy::raider::components::RaiderTarget;
+use bevy_td_sandbox::enemy::raider::systems::{hunt_towers, retarget_on_grid_change, side_cells};
 use bevy_td_sandbox::enemy::systems::{
     attacks_towers_system, check_enemy_death, enemy_escaped, enemy_reached_pile,
 };
@@ -4879,11 +4881,11 @@ fn reaching_the_pile_writes_scrap_stolen() {
 // TowerDamaged: each Brute attack, until the tower is rubble
 // ---------------------------------------------------------------------------
 
-/// Finish the attack cooldown of `brute`, run one update, and return the
+/// Finish the attack cooldown of `attacker`, run one update, and return the
 /// `TowerDamaged` records written.
-fn brute_attack(app: &mut App, brute: Entity) -> Vec<TowerDamaged> {
+fn attack_now(app: &mut App, attacker: Entity) -> Vec<TowerDamaged> {
     app.world_mut()
-        .get_mut::<AttacksTowers>(brute)
+        .get_mut::<AttacksTowers>(attacker)
         .unwrap()
         .cooldown
         .tick(Duration::from_secs(60));
@@ -4923,7 +4925,7 @@ fn brute_attacks_write_tower_damaged() {
 
     // 50 HP: two full hits, then one that takes the 10 left.
     for (dealt, destroyed) in [(20.0, false), (20.0, false), (10.0, true)] {
-        let records = brute_attack(&mut app, brute);
+        let records = attack_now(&mut app, brute);
         assert_eq!(records.len(), 1, "{records:?}");
         let hit = records[0];
         assert_eq!(hit.tower, id);
@@ -4939,7 +4941,379 @@ fn brute_attacks_write_tower_damaged() {
     );
 
     // Rubble is no target: no attack, no record.
-    assert!(brute_attack(&mut app, brute).is_empty());
+    assert!(attack_now(&mut app, brute).is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Raiders hunt towers (#82)
+// ---------------------------------------------------------------------------
+
+/// An app on an open 40x32 nav grid with bevy_northstar and the pile at
+/// its center, that runs the Raider's hunt: `hunt_towers` and its
+/// `GridChanged` observer. `hunt_towers` runs in `Update`: `FixedUpdate`
+/// doesn't accumulate enough time between updates in tests. Nothing moves
+/// the enemies (`enemy_movement` uses real time), so a test places them.
+fn raider_app() -> App {
+    let mut app = test_app();
+    app.add_plugins(NorthstarPlugin::<OrdinalNeighborhood>::default());
+    insert_pile(&mut app, 200);
+    spawn_test_grid(&mut app, 40, 32);
+    app.add_systems(Update, hunt_towers);
+    app.add_observer(retarget_on_grid_change);
+    app
+}
+
+fn cell(x: u32, y: u32) -> UVec3 {
+    UVec3::new(x, y, 0)
+}
+
+fn cell_center(cell: UVec3) -> Vec3 {
+    grid_to_world_cfg(cell, &test_grid_config()).extend(1.0)
+}
+
+/// Spawns a Raider on `cell` with the first route of a spawn: to the pile.
+fn spawn_raider(app: &mut App, cell: UVec3) -> Entity {
+    let grid = app
+        .world_mut()
+        .query_filtered::<Entity, With<OrdinalGrid>>()
+        .single(app.world())
+        .unwrap();
+    let pile = app.world().resource::<PileState>().center;
+    EnemyBuilder::new()
+        .raider()
+        .agent_pos(cell)
+        .at(cell_center(cell))
+        .on_grid(grid)
+        .pathfind_to(pile)
+        .spawn(app)
+}
+
+/// Spawns an operational, path-blocking tower with `hp` on `cell`, and
+/// makes its cell impassable, as a placement does.
+fn spawn_prey(app: &mut App, cell: UVec3, hp: f32) -> Entity {
+    let at = cell.truncate().as_ivec2();
+    let tower = TowerBuilder::new()
+        .at(cell_center(cell).with_z(0.5))
+        .id(TowerId {
+            kind: "ScrapGun",
+            serial: 1,
+            cell: at,
+        })
+        .spawn(app);
+    app.world_mut().entity_mut(tower).insert((
+        BlocksNav,
+        GridCell { coord: at },
+        TowerHealth {
+            current: hp,
+            max: hp,
+        },
+        TowerColor(Color::WHITE),
+        UpgradeTrack::<Primary>::default(),
+        Sprite::default(),
+    ));
+    set_nav(app, at, Nav::Impassable);
+    tower
+}
+
+fn block(app: &mut App, cells: impl IntoIterator<Item = UVec3>) {
+    for cell in cells {
+        set_nav(app, cell.truncate().as_ivec2(), Nav::Impassable);
+    }
+}
+
+/// Lets the hunt choose and bevy_northstar find the path.
+fn settle(app: &mut App) {
+    for _ in 0..5 {
+        app.update();
+    }
+}
+
+fn target_of(app: &App, raider: Entity) -> Option<Entity> {
+    app.world().get::<RaiderTarget>(raider).unwrap().0
+}
+
+fn goal_of(app: &App, raider: Entity) -> UVec3 {
+    app.world()
+        .get::<Pathfind>(raider)
+        .expect("the Raider has a Pathfind")
+        .goal
+}
+
+/// The cells the Raider will walk: its `NextPos`, then its `Path`.
+fn route_of(app: &App, raider: Entity) -> Vec<UVec3> {
+    let raider = app.world().entity(raider);
+    let next = raider.get::<NextPos>().map(|next| next.0);
+    let path = raider.get::<Path>().map_or(&[][..], |path| path.path());
+    next.into_iter().chain(path.iter().copied()).collect()
+}
+
+/// Asserts that the Raider walks to a passable side cell of `tower_cell`,
+/// with a path from bevy_northstar, and returns that cell.
+fn assert_walks_beside(app: &mut App, raider: Entity, tower_cell: UVec3) -> UVec3 {
+    let goal = goal_of(app, raider);
+    assert!(
+        side_cells(tower_cell).any(|side| side == goal),
+        "{goal} is beside {tower_cell}"
+    );
+    assert!(matches!(
+        nav_at(app, goal.truncate().as_ivec2()),
+        Some(Nav::Passable(_))
+    ));
+    let route = route_of(app, raider);
+    assert_eq!(route.last(), Some(&goal), "route {route:?}");
+    assert!(!app.world().entity(raider).contains::<Engaged>());
+    goal
+}
+
+#[test]
+fn raider_walks_beside_the_nearest_tower() {
+    let mut app = raider_app();
+    let near = spawn_prey(&mut app, cell(10, 8), 100.0);
+    spawn_prey(&mut app, cell(30, 25), 100.0);
+    let raider = spawn_raider(&mut app, cell(0, 8));
+    settle(&mut app);
+
+    assert_eq!(target_of(&app, raider), Some(near));
+    let goal = assert_walks_beside(&mut app, raider, cell(10, 8));
+    assert_eq!(goal, cell(9, 8), "the side cell nearest the Raider");
+}
+
+#[test]
+fn raider_beside_its_target_is_engaged_and_hits_it() {
+    let mut app = raider_app();
+    app.add_systems(Update, attacks_towers_system);
+    let tower = spawn_prey(&mut app, cell(10, 8), 100.0);
+    let raider = spawn_raider(&mut app, cell(9, 8));
+    app.update();
+
+    assert_eq!(target_of(&app, raider), Some(tower));
+    let engaged = |app: &App| {
+        let raider = app.world().entity(raider);
+        raider.contains::<Engaged>()
+            && !raider.contains::<Pathfind>()
+            && !raider.contains::<Path>()
+            && !raider.contains::<NextPos>()
+    };
+    assert!(engaged(&app), "Engaged, with no Pathfind, Path or NextPos");
+
+    let damage = app.world().get::<AttacksTowers>(raider).unwrap().damage;
+    let hits = attack_now(&mut app, raider);
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0].attacker_kind, Some("Raider"));
+    let health = app.world().get::<TowerHealth>(tower).unwrap();
+    assert_close(health.current, 100.0 - damage, "tower HP");
+    assert!(engaged(&app), "still Engaged after its hit");
+}
+
+#[test]
+fn raider_moves_on_when_its_target_becomes_rubble() {
+    let mut app = raider_app();
+    app.add_systems(Update, attacks_towers_system);
+    let first = spawn_prey(&mut app, cell(10, 8), 10.0);
+    let next = spawn_prey(&mut app, cell(14, 12), 100.0);
+    spawn_prey(&mut app, cell(30, 25), 100.0);
+    let raider = spawn_raider(&mut app, cell(9, 8));
+    app.update();
+    assert_eq!(target_of(&app, raider), Some(first));
+
+    let hits = attack_now(&mut app, raider);
+    assert!(hits[0].destroyed, "{hits:?}");
+    assert_eq!(
+        app.world().get::<TowerState>(first),
+        Some(&TowerState::Rubble)
+    );
+    settle(&mut app);
+
+    assert_eq!(target_of(&app, raider), Some(next));
+    assert_walks_beside(&mut app, raider, cell(14, 12));
+}
+
+#[test]
+fn raider_finds_a_new_path_when_a_tower_is_placed_on_its_route() {
+    let mut app = raider_app();
+    // A wall the Raider walks around, over its top end.
+    block(&mut app, (0..=14).map(|y| cell(4, y)));
+    let target = spawn_prey(&mut app, cell(7, 8), 100.0);
+    let raider = spawn_raider(&mut app, cell(0, 8));
+    settle(&mut app);
+    assert_walks_beside(&mut app, raider, cell(7, 8));
+    let gap = cell(4, 15);
+    assert!(route_of(&app, raider).contains(&gap), "it walks the gap");
+
+    // A tower in the gap, farther from the Raider than its target.
+    spawn_prey(&mut app, gap, 100.0);
+    app.world_mut().trigger(GridChanged);
+    settle(&mut app);
+
+    assert_eq!(target_of(&app, raider), Some(target));
+    assert_walks_beside(&mut app, raider, cell(7, 8));
+    let route = route_of(&app, raider);
+    assert!(!route.contains(&gap), "the new route {route:?} avoids it");
+}
+
+#[test]
+fn raider_targets_a_nearer_tower_placed_on_the_grid() {
+    let mut app = raider_app();
+    let far = spawn_prey(&mut app, cell(15, 8), 100.0);
+    let raider = spawn_raider(&mut app, cell(0, 8));
+    settle(&mut app);
+    assert_eq!(target_of(&app, raider), Some(far));
+
+    let near = spawn_prey(&mut app, cell(5, 9), 100.0);
+    app.world_mut().trigger(GridChanged);
+    settle(&mut app);
+
+    assert_eq!(target_of(&app, raider), Some(near));
+    let goal = assert_walks_beside(&mut app, raider, cell(5, 9));
+    assert_eq!(goal, cell(4, 9));
+}
+
+#[test]
+fn raider_skips_a_tower_it_cannot_reach() {
+    let mut app = raider_app();
+    // The nearest tower has no passable side cell.
+    spawn_prey(&mut app, cell(6, 8), 100.0);
+    block(&mut app, side_cells(cell(6, 8)));
+    // The next one has passable side cells inside a closed ring.
+    spawn_prey(&mut app, cell(8, 20), 100.0);
+    block(
+        &mut app,
+        (6..=10)
+            .flat_map(|x| (18..=22).map(move |y| cell(x, y)))
+            .filter(|c| c.x == 6 || c.x == 10 || c.y == 18 || c.y == 22),
+    );
+    let open = spawn_prey(&mut app, cell(16, 4), 100.0);
+    let raider = spawn_raider(&mut app, cell(0, 8));
+    settle(&mut app);
+
+    assert_eq!(target_of(&app, raider), Some(open));
+    assert_walks_beside(&mut app, raider, cell(16, 4));
+}
+
+#[test]
+fn raider_with_no_reachable_tower_steals_scrap() {
+    let mut app = raider_app();
+    let rubble = spawn_prey(&mut app, cell(5, 8), 100.0);
+    *app.world_mut().get_mut::<TowerState>(rubble).unwrap() = TowerState::Rubble;
+    spawn_prey(&mut app, cell(10, 20), 100.0);
+    block(&mut app, side_cells(cell(10, 20)));
+    let raider = spawn_raider(&mut app, cell(0, 8));
+    settle(&mut app);
+
+    let entity = app.world().entity(raider);
+    assert!(entity.contains::<StealsScrap>());
+    assert_eq!(entity.get::<EnemyState>(), Some(&EnemyState::Approaching));
+    assert!(!entity.contains::<Engaged>());
+    assert_eq!(target_of(&app, raider), None);
+    let goal = goal_of(&app, raider);
+    assert!(
+        app.world().resource::<PileState>().cells.contains(&goal),
+        "{goal} is a pile cell"
+    );
+}
+
+/// The game's enemy systems (the Raider's with them) and bevy_northstar,
+/// in Defending, on an open 40x32 grid with the pile at its center and
+/// every border cell an edge to flee to. Each update runs one fixed tick.
+fn raid_app() -> App {
+    let mut app = test_app_with_assets();
+    app.init_asset::<CircleMaterial>();
+    insert_pile(&mut app, 1_000);
+    let config = test_grid_config();
+    let edges = (0..config.width)
+        .flat_map(|x| (0..config.height).map(move |y| cell(x, y)))
+        .filter(|c| c.x == 0 || c.y == 0 || c.x == config.width - 1 || c.y == config.height - 1)
+        .collect();
+    app.insert_resource(EdgeCells(edges));
+    app.init_resource::<ScreenShake>();
+    app.init_state::<GameState>();
+    app.add_sub_state::<PlayPhase>();
+    app.add_plugins((
+        EnemyPlugin,
+        NorthstarPlugin::<OrdinalNeighborhood>::default(),
+    ));
+    app.insert_resource(TimeUpdateStrategy::FixedTimesteps(1));
+    spawn_test_grid(&mut app, config.width, config.height);
+    set_game_state(&mut app, GameState::Playing);
+    app.world_mut()
+        .resource_mut::<NextState<PlayPhase>>()
+        .set(PlayPhase::Defending);
+    app.update();
+    app
+}
+
+/// Updates `app` until `done`. Panics after `max` updates, naming `what`.
+fn tick_until(app: &mut App, max: u32, what: &str, done: impl Fn(&App) -> bool) {
+    for _ in 0..max {
+        if done(app) {
+            return;
+        }
+        app.update();
+    }
+    panic!("{what}: not after {max} ticks");
+}
+
+/// End to end, with movement: the Raider hunts each tower down, then steals
+/// scrap and escapes, so it never stalls a wave.
+#[test]
+fn raider_wrecks_each_tower_then_steals_and_escapes() {
+    let mut app = raid_app();
+    // Two hits each.
+    let first = spawn_prey(&mut app, cell(8, 4), 40.0);
+    let second = spawn_prey(&mut app, cell(14, 4), 40.0);
+    let raider = spawn_enemy(&mut app, "Raider", 1);
+    let state = |app: &App, tower: Entity| *app.world().get::<TowerState>(tower).unwrap();
+    let engaged = |app: &App| app.world().entity(raider).contains::<Engaged>();
+
+    // It walks to the nearer tower, stops beside it, and wrecks it.
+    tick_until(&mut app, 1_000, "it reaches the first tower", engaged);
+    assert_eq!(target_of(&app, raider), Some(first));
+    tick_until(&mut app, 1_000, "the first tower is rubble", |app| {
+        state(app, first) == TowerState::Rubble
+    });
+    assert_eq!(state(&app, second), TowerState::Active);
+
+    // Then the next one.
+    tick_until(&mut app, 10, "it moves on", |app| {
+        target_of(app, raider) == Some(second)
+    });
+    tick_until(&mut app, 1_000, "it reaches the second tower", engaged);
+    tick_until(&mut app, 1_000, "the second tower is rubble", |app| {
+        state(app, second) == TowerState::Rubble
+    });
+
+    tick_until(&mut app, 10, "it gives up hunting", |app| {
+        app.world().entity(raider).contains::<StealsScrap>()
+    });
+    assert!(!app.world().entity(raider).contains::<Engaged>());
+
+    tick_until(&mut app, 3_000, "it steals and escapes", |app| {
+        app.world().get::<Enemy>(raider).is_none()
+    });
+    let entity = app.world().entity(raider);
+    assert_eq!(entity.get::<EnemyState>(), Some(&EnemyState::Fleeing));
+    assert!(
+        entity.get::<Health>().unwrap().current > 0.0,
+        "it escaped alive"
+    );
+}
+
+#[test]
+fn raider_chooses_again_when_its_path_fails() {
+    let mut app = raider_app();
+    spawn_prey(&mut app, cell(10, 8), 100.0);
+    let raider = spawn_raider(&mut app, cell(0, 8));
+    settle(&mut app);
+    assert_eq!(goal_of(&app, raider), cell(9, 8));
+
+    // The grid changed between its choice and bevy_northstar's pathfind.
+    block(&mut app, [cell(9, 8)]);
+    app.world_mut().entity_mut(raider).insert(PathfindingFailed);
+    settle(&mut app);
+
+    assert!(!app.world().entity(raider).contains::<PathfindingFailed>());
+    let goal = assert_walks_beside(&mut app, raider, cell(10, 8));
+    assert_ne!(goal, cell(9, 8));
 }
 
 // ---------------------------------------------------------------------------

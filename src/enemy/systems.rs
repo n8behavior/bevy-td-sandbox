@@ -39,7 +39,7 @@ use super::spawn::spawn_from_blueprint;
 const ENEMY_ROTATION_SPEED: f32 = 6.0;
 
 /// Half-width of per-cell random jitter (world units per axis).
-const CELL_JITTER_RANGE: f32 = 7.0;
+pub const CELL_JITTER_RANGE: f32 = 7.0;
 
 /// Duration of the shrink+fade death animation (seconds).
 const DEATH_ANIM_SECS: f32 = 0.3;

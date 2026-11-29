@@ -36,6 +36,7 @@ pub use resources::{
 
 use bevy::prelude::*;
 
+use crate::enemy::raider::systems::hunt_towers;
 use crate::enemy::systems::{enemy_escaped, enemy_reached_pile};
 use crate::states::{GameState, PlayPhase};
 
@@ -58,14 +59,16 @@ impl Plugin for GameDiagnosticsPlugin {
             .add_systems(Update, systems::track_last_step)
             // An enemy at its goal loses its `Path` and `Pathfind` to
             // bevy_northstar in `Update`. A thief at the pile gets its flee
-            // route, and an escaped enemy loses `Enemy`, in the next
-            // `FixedUpdate`. Checking after those two never takes that
-            // moment for `NoRoute`.
+            // route, an escaped enemy loses `Enemy`, and a Raider in range
+            // of its target becomes `Engaged`, in the next `FixedUpdate`.
+            // Checking after those three never takes that moment for
+            // `NoRoute`.
             .add_systems(
                 FixedUpdate,
                 systems::check_stuck
                     .after(enemy_reached_pile)
                     .after(enemy_escaped)
+                    .after(hunt_towers)
                     .run_if(in_state(PlayPhase::Defending)),
             )
             // In `PostUpdate`, so the last frame's records are counted
@@ -94,7 +97,7 @@ mod tests {
 
     use super::resources::UNNAMED;
     use super::*;
-    use crate::enemy::components::{Enemy, EnemyState, LootValue, StealsScrap};
+    use crate::enemy::components::{Enemy, EnemyState, Engaged, LootValue, StealsScrap};
     use crate::enemy::events::{EnemyEscaped, EnemySpawned};
     use crate::pathfinding::GridChanged;
     use crate::pathfinding::systems::{NOT_MOVING_SECS, StuckReason};
@@ -531,6 +534,20 @@ mod tests {
 
         advance(&mut app, 3.0);
         assert_eq!(stuck_reasons(&app, enemy), [StuckReason::NoRoute]);
+    }
+
+    #[test]
+    fn an_engaged_enemy_is_not_reported() {
+        let mut app = diagnostics_app(GameMode::Classic);
+        set_phase(&mut app, PlayPhase::Defending);
+        // A Raider in range of its target: no `EnemyState` and no route.
+        let enemy = app
+            .world_mut()
+            .spawn((Enemy, Engaged, AgentPos(cell(2, 2))))
+            .id();
+
+        advance(&mut app, 3.0 + NOT_MOVING_SECS);
+        assert!(stuck_reasons(&app, enemy).is_empty());
     }
 
     /// As bevy_northstar does in `Update` for an enemy at its goal: removes

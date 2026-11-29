@@ -3,7 +3,8 @@
 //! This file holds **shared scaffolding** every enemy is built from
 //! (`Enemy`, `Health`, `MoveSpeed`, animations, the `HealthBar` child) plus
 //! the universal **capability components** any blueprint can opt into
-//! (`Regeneration`, `Armor`, `SplitsOnDeath`, `StealsScrap`, `AttacksTowers`).
+//! (`Regeneration`, `Armor`, `SplitsOnDeath`, `StealsScrap`, `AttacksTowers`,
+//! `Engaged`).
 //!
 //! Per-enemy markers and bespoke capabilities live in each enemy's own
 //! sub-module (e.g. the `enemy::boss::Boss` marker), and their tuning
@@ -182,6 +183,13 @@ pub struct AttacksTowers {
     pub damage: f32,
     pub range: f32,
 }
+
+/// Marker for an enemy that stands still on purpose, such as a Raider in
+/// range of the tower it attacks. It has no `Pathfind`, `Path` or
+/// `NextPos`, and the stuck rule (`pathfinding::systems::stuck_reason`)
+/// never counts it as stuck. The enemy drops the marker when it moves on.
+#[derive(Component)]
+pub struct Engaged;
 
 // ---------------------------------------------------------------------------
 // Blueprint registry — direct analog of TowerBlueprint / TowerRegistry
