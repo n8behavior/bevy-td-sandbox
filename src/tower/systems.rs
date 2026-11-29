@@ -496,7 +496,8 @@ pub fn scrap_magnet_collect(
 /// When a tower becomes rubble, apply the universal effects (grey sprite,
 /// turret-phase reset, remove upgrade flash, play sound) and trigger
 /// `TowerBecameRubble`. Per-capability observers listen on the event to
-/// despawn their own visual children (range rings, auras, magnet rings).
+/// despawn their own visual children (range rings, slow auras, collection
+/// auras).
 pub fn on_tower_becomes_rubble(
     mut commands: Commands,
     mut rubble_towers: Query<

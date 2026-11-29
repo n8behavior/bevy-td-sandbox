@@ -33,7 +33,7 @@ use bevy::prelude::*;
 use bevy::sprite_render::MeshMaterial2d;
 
 use components::{
-    AuraVisual, CollectionAuraRingConfig, MagnetAura, RangeRing, RangeRingConfig,
+    AuraVisual, CollectionAura, CollectionAuraRingConfig, RangeRing, RangeRingConfig,
     SlowAuraRingConfig, TowerRegistry, TowerSerials,
 };
 
@@ -116,7 +116,7 @@ fn spawn_collection_aura_rings(
         spawn_ring_child(
             &mut commands,
             entity,
-            MagnetAura,
+            CollectionAura,
             &circle_mesh,
             &mut materials,
             config.range,
@@ -171,18 +171,18 @@ fn despawn_aura_visual_on_rubble(
     }
 }
 
-/// On `TowerBecameRubble`, despawn any collection-aura `MagnetAura` children.
-fn despawn_magnet_aura_on_rubble(
+/// On `TowerBecameRubble`, despawn any `CollectionAura` children.
+fn despawn_collection_aura_on_rubble(
     trigger: On<events::TowerBecameRubble>,
     children_query: Query<&Children>,
-    magnet_auras: Query<Entity, With<MagnetAura>>,
+    collection_auras: Query<Entity, With<CollectionAura>>,
     mut commands: Commands,
 ) {
     let Ok(children) = children_query.get(trigger.entity) else {
         return;
     };
     for child in children.iter() {
-        if magnet_auras.contains(child) {
+        if collection_auras.contains(child) {
             commands.entity(child).despawn();
         }
     }
@@ -274,13 +274,13 @@ impl Plugin for TowerPlugin {
             .init_resource::<upgrade::InspectedTower>()
             .init_resource::<upgrade::PanelSections>()
             .add_message::<upgrade::UpgradeApplied<upgrade::Primary>>()
-            .add_message::<upgrade::UpgradeApplied<upgrade::Magnet>>()
+            .add_message::<upgrade::UpgradeApplied<upgrade::Pickup>>()
             .add_observer(systems::default_fire_observer)
             .add_observer(targeting::on_targeting_button_activate)
             .add_observer(placement::sell_towers_under_pile)
             .add_observer(despawn_range_ring_on_rubble)
             .add_observer(despawn_aura_visual_on_rubble)
-            .add_observer(despawn_magnet_aura_on_rubble)
+            .add_observer(despawn_collection_aura_on_rubble)
             .add_observer(reinsert_range_ring_on_repair)
             .add_observer(reinsert_aura_ring_on_repair)
             .add_observer(reinsert_collection_aura_on_repair)
@@ -321,8 +321,8 @@ impl Plugin for TowerPlugin {
                     upgrade::scale_health_on_tier,
                     upgrade::scale_primary_visuals_on_upgrade,
                     upgrade::sync_collector_on_upgrade,
-                    upgrade::apply_track_upgrade::<upgrade::Magnet>,
-                    upgrade::scale_magnet_on_track,
+                    upgrade::apply_track_upgrade::<upgrade::Pickup>,
+                    upgrade::scale_pickup_on_track,
                     upgrade::apply_repair,
                 )
                     .chain()

@@ -80,7 +80,7 @@ use bevy_td_sandbox::tower::systems::{
 };
 use bevy_td_sandbox::tower::tuning::{TowerRules, TowerStatsSystems};
 use bevy_td_sandbox::tower::upgrade::{
-    InspectedTower, Magnet, PanelSections, Primary, UpgradeApplied, UpgradeKind, UpgradePanel,
+    InspectedTower, PanelSections, Pickup, Primary, UpgradeApplied, UpgradeKind, UpgradePanel,
     UpgradeTrack, apply_repair, apply_track_upgrade, register_default_panel_sections,
     setup_upgrade_panel, update_upgrade_panel,
 };
@@ -596,8 +596,8 @@ fn primary_upgrade_leaves_the_pile() {
 }
 
 #[test]
-fn magnet_upgrade_leaves_the_pile() {
-    assert_upgrade_leaves_the_pile::<Magnet>(tower_rules());
+fn pickup_upgrade_leaves_the_pile() {
+    assert_upgrade_leaves_the_pile::<Pickup>(tower_rules());
 }
 
 #[test]
@@ -2828,7 +2828,7 @@ fn inspected_tower_app(name: &'static str) -> (App, Entity) {
         Update,
         (
             apply_track_upgrade::<Primary>,
-            apply_track_upgrade::<Magnet>,
+            apply_track_upgrade::<Pickup>,
             apply_track_upgrade::<ReloadKind>,
             update_upgrade_panel,
         )
@@ -2866,18 +2866,18 @@ fn track_tier<K: UpgradeKind>(app: &App, tower: Entity) -> u8 {
 }
 
 /// What `just run` does when `src/tower/stats.ron` is saved with new
-/// `magnet.costs` while a tower is inspected: `embedded_watcher` puts the
+/// `pickup.costs` while a tower is inspected: `embedded_watcher` puts the
 /// new file in the embedded registry, and the asset server reloads it. The
-/// panel shows the new cost at once, and the next magnet upgrade pays it.
+/// panel shows the new cost at once, and the next pickup upgrade pays it.
 #[test]
 fn saved_tower_rules_update_the_panel_and_the_next_upgrade() {
     let (mut app, tower) = inspected_tower_app("ScrapGun");
     load_tuning::<TowerRules>(&mut app);
-    assert_eq!(panel_line(&mut app, "[M] Magnet"), "[M] Magnet: $25");
+    assert_eq!(panel_line(&mut app, "[M] Pickup"), "[M] Pickup: $25");
 
     let shipped = include_str!("../src/tower/stats.ron");
     let saved = shipped.replace("costs: [25, 50, 75]", "costs: [40, 55, 75]");
-    assert_ne!(saved, shipped, "the saved file has new magnet costs");
+    assert_ne!(saved, shipped, "the saved file has new pickup costs");
     let path = app
         .world()
         .resource::<TuningFile<TowerRules>>()
@@ -2888,14 +2888,29 @@ fn saved_tower_rules_update_the_panel_and_the_next_upgrade() {
         .insert_asset(PathBuf::new(), path.path(), saved.into_bytes());
     app.world().resource::<AssetServer>().reload(path);
     update_until(&mut app, |world| {
-        world.resource::<Tuned<TowerRules>>().0.magnet.costs[0] == 40
+        world.resource::<Tuned<TowerRules>>().0.pickup.costs[0] == 40
     });
 
-    assert_eq!(panel_line(&mut app, "[M] Magnet"), "[M] Magnet: $40");
+    assert_eq!(panel_line(&mut app, "[M] Pickup"), "[M] Pickup: $40");
     press_key(&mut app, KeyCode::KeyM);
-    assert_eq!(track_tier::<Magnet>(&app, tower), 1);
+    assert_eq!(track_tier::<Pickup>(&app, tower), 1);
     assert_eq!(wallet(&app), INSPECT_SCRAP - 40, "the new cost is paid");
-    assert_eq!(panel_line(&mut app, "[M] Magnet"), "[M] Magnet: $55");
+    assert_eq!(panel_line(&mut app, "[M] Pickup"), "[M] Pickup: $55");
+}
+
+/// The Scrap Magnet tower has no pickup upgrade: its panel shows the
+/// pickup at its max, and no `[M]` line (#150).
+#[test]
+fn the_scrap_magnet_panel_shows_no_pickup_upgrade() {
+    let (mut app, _) = inspected_tower_app("Magnet");
+    assert_eq!(panel_line(&mut app, "PICKUP"), "PICKUP: MAX");
+    let world = app.world_mut();
+    let m_lines = world
+        .query::<&Text>()
+        .iter(world)
+        .filter(|text| text.0.starts_with("[M]"))
+        .count();
+    assert_eq!(m_lines, 0);
 }
 
 /// A reload of `primary.cost_mult` and `sell_refund_percent` applies to a
@@ -5499,8 +5514,8 @@ fn primary_upgrades_add_to_the_towers_cost() {
 }
 
 #[test]
-fn magnet_upgrades_add_to_the_towers_cost() {
-    assert_upgrades_add_to_the_cost::<Magnet>(tower_rules());
+fn pickup_upgrades_add_to_the_towers_cost() {
+    assert_upgrades_add_to_the_cost::<Pickup>(tower_rules());
 }
 
 #[test]

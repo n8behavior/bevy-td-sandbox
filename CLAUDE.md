@@ -335,7 +335,7 @@ A tower type also:
 
 The rules of every tower are in `src/tower/stats.ron`: `TowerRules`
 (`src/tower/tuning.rs`), which `TowerPlugin` loads. They are the tables of
-the `Primary` (U) and `Magnet` (M) upgrades, `hp_per_cost`, and the repair
+the `Primary` (U) and `Pickup` (M) upgrades, `hp_per_cost`, and the repair
 and sell rates. A table that one tower uses alone is in that tower's file:
 Chain Lightning's `primary.arc_range`, the Mortar's `reload_upgrade`.
 

@@ -21,7 +21,7 @@ pub const MAGNET_COLLECT_RADIUS: f32 = 5.0;
 /// center is never stranded.
 pub const PILE_COLLECTOR_RANGE: f32 = 135.0;
 /// Aura color shared by all scrap collectors (blue electromagnetic).
-pub const MAGNET_AURA_COLOR: Color = Color::srgba(0.15, 0.35, 0.7, 0.55);
+pub const COLLECTION_AURA_COLOR: Color = Color::srgba(0.15, 0.35, 0.7, 0.55);
 
 /// Tuning constant: how much of the pile's growth total makes one tile of
 /// pile area. Higher = slower growth.

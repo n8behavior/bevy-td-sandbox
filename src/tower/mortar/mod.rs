@@ -25,7 +25,7 @@ use bevy::audio::Volume;
 use bevy::prelude::*;
 use serde::Deserialize;
 
-use crate::common::constants::MAGNET_AURA_COLOR;
+use crate::common::constants::COLLECTION_AURA_COLOR;
 use crate::common::shapes::Shape;
 use crate::states::{GameState, PlayPhase};
 use crate::tower::components::*;
@@ -34,7 +34,7 @@ use crate::tower::tuning::{
     AoeStats, TowerRules, TowerStats, TowerStatsPlugin, require_cost, require_costs,
     require_multipliers,
 };
-use crate::tower::upgrade::{Magnet, Primary, UpgradeApplied, UpgradeTrack, apply_track_upgrade};
+use crate::tower::upgrade::{Pickup, Primary, UpgradeApplied, UpgradeTrack, apply_track_upgrade};
 use crate::tuning::{Tuned, TuningData, embedded_tuning, require_positive};
 
 use components::{Mortar, ReloadKind, ReloadSecs};
@@ -169,7 +169,7 @@ fn register(mut registry: ResMut<TowerRegistry>, stats: Res<Tuned<MortarStats>>)
                 TowerColor(color),
                 UpgradeTrack::<Primary>::default(),
                 UpgradeTrack::<ReloadKind>::default(),
-                UpgradeTrack::<Magnet>::default(),
+                UpgradeTrack::<Pickup>::default(),
                 TowerName(MortarStats::NAME),
                 PanelStats::default(),
             ));
@@ -209,7 +209,7 @@ fn register(mut registry: ResMut<TowerRegistry>, stats: Res<Tuned<MortarStats>>)
                     },
                     CollectionAuraRingConfig {
                         range: stats.collect_range,
-                        color: MAGNET_AURA_COLOR,
+                        color: COLLECTION_AURA_COLOR,
                     },
                     BaseCost(stats.cost),
                     health,

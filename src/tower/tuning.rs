@@ -23,16 +23,16 @@ use crate::tuning::{Tuned, TuningData, require_non_negative, require_positive};
 
 use super::components::TowerRegistry;
 use super::placement::{SelectedTower, spawn_preview};
-use super::upgrade::{Magnet, Primary, UpgradeKind};
+use super::upgrade::{Pickup, Primary, UpgradeKind};
 
 /// The rules of every tower, from `src/tower/stats.ron`: the tables of the
-/// [`Primary`] and [`Magnet`] upgrades, HP per cost, and the repair and
+/// [`Primary`] and [`Pickup`] upgrades, HP per cost, and the repair and
 /// sale rates.
 #[derive(Asset, TypePath, Deserialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct TowerRules {
     pub primary: PrimaryTables,
-    pub magnet: MagnetTables,
+    pub pickup: PickupTables,
     /// A tower's full HP per scrap of its cost. Read when a tower spawns.
     pub hp_per_cost: f32,
     /// The repair of a damaged tower, as a fraction of its base cost.
@@ -62,10 +62,10 @@ pub struct PrimaryTables {
     pub hp: Vec<f32>,
 }
 
-/// The tables of the [`Magnet`] upgrade.
+/// The tables of the [`Pickup`] upgrade.
 #[derive(Deserialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
-pub struct MagnetTables {
+pub struct PickupTables {
     /// The scrap cost of each upgrade.
     pub costs: Vec<u32>,
     /// `ScrapCollector::range` at each tier, from tier 0.
@@ -85,8 +85,8 @@ impl TuningData for TowerRules {
         require_multipliers::<Primary>("primary.aoe_radius", &primary.aoe_radius)?;
         require_multipliers::<Primary>("primary.slow", &primary.slow)?;
         require_multipliers::<Primary>("primary.hp", &primary.hp)?;
-        require_costs::<Magnet, _>("magnet.costs", &self.magnet.costs)?;
-        require_multipliers::<Magnet>("magnet.range", &self.magnet.range)?;
+        require_costs::<Pickup, _>("pickup.costs", &self.pickup.costs)?;
+        require_multipliers::<Pickup>("pickup.range", &self.pickup.range)?;
         require_positive("hp_per_cost", self.hp_per_cost)?;
         require_non_negative("repair_cost_frac", self.repair_cost_frac)?;
         require_non_negative("repair_rubble_cost_frac", self.repair_rubble_cost_frac)?;
@@ -249,7 +249,7 @@ mod tests {
                 slow: vec![1.0, 0.85, 0.7],
                 hp: vec![1.0, 1.4, 2.0],
             },
-            magnet: MagnetTables {
+            pickup: PickupTables {
                 costs: vec![25, 50, 75],
                 range: vec![1.0, 1.5, 2.0, 2.5],
             },
@@ -268,7 +268,7 @@ mod tests {
         ("primary.aoe_radius", |r| &mut r.primary.aoe_radius),
         ("primary.slow", |r| &mut r.primary.slow),
         ("primary.hp", |r| &mut r.primary.hp),
-        ("magnet.range", |r| &mut r.magnet.range),
+        ("pickup.range", |r| &mut r.pickup.range),
     ];
 
     /// The error of `validate` after `change` to the shipped rules.
@@ -320,9 +320,9 @@ mod tests {
         let err = error_after(|r| r.primary.cost_mult.push(2.0));
         assert!(err.contains("`primary.cost_mult`"), "{err}");
         let err = error_after(|r| {
-            r.magnet.costs.pop();
+            r.pickup.costs.pop();
         });
-        assert!(err.contains("`magnet.costs`"), "{err}");
+        assert!(err.contains("`pickup.costs`"), "{err}");
         assert!(err.contains("entries, one per upgrade"), "{err}");
     }
 

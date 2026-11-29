@@ -4,12 +4,12 @@ use bevy::audio::Volume;
 use bevy::prelude::*;
 use serde::Deserialize;
 
-use crate::common::constants::MAGNET_AURA_COLOR;
+use crate::common::constants::COLLECTION_AURA_COLOR;
 use crate::common::shapes::Shape;
 use crate::tower::components::*;
 use crate::tower::events::TowerFired;
 use crate::tower::tuning::{TowerRules, TowerStats, TowerStatsPlugin, require_cost};
-use crate::tower::upgrade::{Magnet, Primary, UpgradeTrack};
+use crate::tower::upgrade::{Pickup, Primary, UpgradeTrack};
 use crate::tuning::{Tuned, TuningData, embedded_tuning, require_positive};
 
 const FIRE_HZ: f32 = 2200.0;
@@ -101,7 +101,7 @@ fn register(mut registry: ResMut<TowerRegistry>, stats: Res<Tuned<RailgunStats>>
                 TargetingMode::default(),
                 TowerColor(color),
                 UpgradeTrack::<Primary>::default(),
-                UpgradeTrack::<Magnet>::default(),
+                UpgradeTrack::<Pickup>::default(),
                 TowerName(RailgunStats::NAME),
                 PanelStats::default(),
             ));
@@ -136,7 +136,7 @@ fn register(mut registry: ResMut<TowerRegistry>, stats: Res<Tuned<RailgunStats>>
                     },
                     CollectionAuraRingConfig {
                         range: stats.collect_range,
-                        color: MAGNET_AURA_COLOR,
+                        color: COLLECTION_AURA_COLOR,
                     },
                     BaseCost(stats.cost),
                     health,

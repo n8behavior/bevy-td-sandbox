@@ -19,7 +19,10 @@
         slow: [1.0, 0.85, 0.7], // the slow factor: lower is a stronger slow
         hp: [1.0, 1.4, 2.0], // max HP; an upgrade keeps the tower's HP fraction
     ),
-    magnet: ( // the scrap pickup upgrade (M key), tiers 0 to 3
+    pickup: ( // the scrap pickup upgrade (M key), tiers 0 to 3
+        // The Scrap Gun, Tar Pit, Explosive, Railgun, Chain Lightning and
+        // Mortar have it. The Scrap Magnet tower has not: its pickup grows
+        // with its tier upgrade (U key), as the range of its slow aura.
         costs: [25, 50, 75], // scrap
         range: [1.0, 1.5, 2.0, 2.5], // the reach of its scrap pickup
     ),
