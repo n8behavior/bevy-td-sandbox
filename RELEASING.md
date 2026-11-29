@@ -31,7 +31,7 @@ its merge.
 1. **Pre-flight**: before changing anything, it checks that you're on `main` with a clean tree, `gh` is logged in, `main` matches `origin/main` (after a fetch), no release is in progress (no open pull request "Release vX.Y.Z"), and neither the tag nor the branch `release-vX.Y.Z` exists locally or on origin. Then it runs `just ci`.
 2. **Prep**: it bumps the version in `Cargo.toml` and `Cargo.lock`, drafts the changelog from the commits since the last tag, and opens `$EDITOR`.
 3. **Test gate**: it pauses so you can test native (`just run`) and web (`just web-serve`).
-4. **Pull request**: it commits "Release vX.Y.Z" on a new branch `release-vX.Y.Z`, pushes the branch, opens the pull request "Release vX.Y.Z" into `main`, and switches back to `main`. Nothing changes on `main`. The last lines say what comes next.
+4. **Pull request**: it commits "Release vX.Y.Z" on a new branch `release-vX.Y.Z`, pushes the branch, opens the pull request "Release vX.Y.Z" into `main` (with the trailers of the [release issue](#the-release-issue)), and switches back to `main`. Nothing changes on `main`. The last lines say what comes next.
 
 The pull request merges like any other, after its checks and riff/verify
 pass.
@@ -56,9 +56,14 @@ Afterwards, `git pull` on `main` gets the release commit.
 The pull request needs riff/verify, and riff verifies an issue. So with
 riff, file a release issue before step 1, as #119 did for v0.6.0:
 
-1. File the issue "Release vX.Y.Z". Its `## Done when` asks for the bump and the changelog: `Cargo.toml` and the root package in `Cargo.lock` at X.Y.Z, `CHANGELOG.md` with a section `## vX.Y.Z` with a line for each commit since the last tag, and the CI of the pull request passes.
+1. File the issue "Release vX.Y.Z", and put it in the milestone of the current wave (`Wave W: name`). Its `## Done when` asks for the bump and the changelog: `Cargo.toml` and the root package in `Cargo.lock` at X.Y.Z, `CHANGELOG.md` with a section `## vX.Y.Z` with a line for each commit since the last tag, and the CI of the pull request passes.
 2. Hold it, so that no worker builds it: `riff plan hold issue-N mike releases it with just release`.
-3. Run `just release BUMP N`. The pull request says `Closes #N`.
+3. Run `just release BUMP N`. The pull request says `Closes #N`, and ends with the trailers that riff reads to find the item of a pull request, as on every worker's pull request:
+   ```
+   Issue: #N
+   Milestone: Wave W
+   ```
+   `W` comes from the milestone of the issue. With no issue, or an issue in no wave, the pull request has no trailers, and riff cannot report its verify. The last lines of step 1 say so.
 4. Ask riff for the verify. Step 1 prints the line to run, with the branch and its commit:
    `riff post --to repo=n8behavior/bevy-td-sandbox,lead=true "verify request: issue-N, branch release-vX.Y.Z, commit SHA"`
 
@@ -79,10 +84,10 @@ on the merge commit, and stops when the GitHub release exists.
 `just test-release` (part of `just ci`) runs both steps in a scratch
 repository. A bare repository stands in for origin, and stubs stand in
 for `gh`, `cargo` and `just ci`, so nothing goes to GitHub. It checks the
-commands: that step 1 pushes only the branch and opens the pull request,
-and that step 2 refuses an unmerged pull request and tags only its merge
-commit. `RELEASE_TEST_VERBOSE=1 just test-release` also shows each
-step's output and its `gh` and `git` commands.
+commands: that step 1 pushes only the branch and opens the pull request
+with its trailers, and that step 2 refuses an unmerged pull request and
+tags only its merge commit. `RELEASE_TEST_VERBOSE=1 just test-release`
+also shows each step's output and its `gh` and `git` commands.
 
 ## What to test before confirming
 

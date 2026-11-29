@@ -51,8 +51,9 @@ echo "cargo $*" >> "$RELEASE_TEST_STATE/calls.log"
 EOF
 cat > "$stubs/gh" <<'EOF'
 #!/usr/bin/env bash
-# gh, answered from two files: prs (a line per pull request: number, state,
-# title, URL, merge commit) and released (the tags with a GitHub release).
+# gh, answered from three files: prs (a line per pull request: number, state,
+# title, URL, merge commit), released (the tags with a GitHub release) and
+# milestone (the title of the release issue's milestone, empty for none).
 # Each answer is what the -q filter of the call in the justfile prints.
 set -euo pipefail
 s="$RELEASE_TEST_STATE"
@@ -61,6 +62,7 @@ case "$1 $2" in
     "auth status") ;;
     "release view") grep -qxF -- "$3" "$s/released" ;;
     "release create") echo "$3" >> "$s/released" ;;
+    "issue view") cat "$s/milestone" ;;
     "pr list") sort -t $'\t' -k1,1nr "$s/prs" ;;
     "pr create")
         shift 2
@@ -100,6 +102,7 @@ setup() {
     : > "$state/calls.log"
     : > "$state/prs"
     echo v0.6.0 > "$state/released"
+    : > "$state/milestone"
     git init -q --bare "$origin"
     git clone -q "$origin" "$clone" 2>/dev/null
     cp "$root/justfile" "$clone/"
@@ -191,6 +194,7 @@ main_before="$(origin_sha main)"
 # closing keyword, even in quoted test output, so a real number here
 # would close that issue or pull request when a message quotes it (#137).
 issue=999999
+echo "Wave 7: Something" > "$state/milestone"
 
 step $'y\n' release minor "$issue"
 expect "it succeeds" [ "$code" = 0 ]
@@ -207,6 +211,9 @@ expect "the changelog lists the commit since v0.6.0" origin_has release-v0.7.0 C
 expect "it opens the pull request \"Release v0.7.0\" into main" \
     called '^gh pr create --base main --head release-v0.7.0 --title Release v0.7.0 --body '
 expect "the pull request closes the release issue" [ "$(head -1 "$state/pr-1.body")" = "Closes #$issue" ]
+expect "it reads the milestone of the release issue" called "^gh issue view $issue --json milestone "
+expect "the pull request ends with the trailers Issue and Milestone" \
+    [ "$(tail -3 "$state/pr-1.body")" = $'\n'"Issue: #$issue"$'\n'"Milestone: Wave 7" ]
 expect "it tags nothing" no_tag v0.7.0
 expect "it creates no GitHub release" not_called '^gh release create'
 expect "it names the next step" says "Then run: just release-publish"
@@ -270,6 +277,10 @@ expect "it succeeds" [ "$code" = 0 ]
 expect "it pushes only the branch release-v0.7.0" [ "$(pushes)" = "git push -q -u origin release-v0.7.0" ]
 expect "origin main is unchanged" [ "$(origin_sha main)" = "$main_before" ]
 expect "the pull request closes no issue" lacks '^Closes #' "$state/pr-1.body"
+expect "it reads no milestone" not_called '^gh issue view'
+expect "the pull request has no trailer Issue" lacks '^Issue:' "$state/pr-1.body"
+expect "the pull request has no trailer Milestone" lacks '^Milestone:' "$state/pr-1.body"
+expect "it says the pull request has no trailers" says "With no release issue, the pull request has no trailers"
 
 merge_sha="$(squash_merge release-v0.7.0 "Release v0.7.0 (#1)")"
 mark_merged 1 "$merge_sha"
@@ -279,5 +290,15 @@ expect "after the merge, a re-run publishes" [ "$code" = 0 ]
 expect "it tags the merge commit" [ "$(origin_sha 'refs/tags/v0.7.0^{commit}')" = "$merge_sha" ]
 expect "it creates the GitHub release" called '^gh release create v0.7.0 '
 expect "it says the release is done" says "=== v0.7.0 released ==="
+
+# The release issue is in no milestone
+setup
+step $'y\n' release minor "$issue"
+expect "a release with an issue in no wave succeeds" [ "$code" = 0 ]
+expect "the pull request closes the release issue" [ "$(head -1 "$state/pr-1.body")" = "Closes #$issue" ]
+expect "the pull request has no trailer Issue" lacks '^Issue:' "$state/pr-1.body"
+expect "the pull request has no trailer Milestone" lacks '^Milestone:' "$state/pr-1.body"
+expect "it says the issue is in no wave" says "The issue #$issue is in no wave (milestone: none)"
+expect "it gives no riff verify request" lacks 'verify request' "$work/out"
 
 echo "All release checks passed."

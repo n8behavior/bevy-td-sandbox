@@ -310,6 +310,18 @@ _release-ship VERSION ISSUE="":
     version="{{VERSION}}"
     issue="{{ISSUE}}"
     branch="release-$version"
+    # riff reads the item of a pull request from its trailers Issue and
+    # Milestone; the wave is the N of the issue's milestone "Wave N[: name]"
+    milestone=""
+    wave=""
+    if [ -n "$issue" ]; then
+        if ! milestone="$(gh issue view "$issue" --json milestone -q '.milestone.title // ""')"; then
+            echo "[ship] FAIL: could not read the milestone of the issue #$issue"; exit 1
+        fi
+        if [[ "$milestone" =~ ^Wave\ ([0-9]+)(:.*)?$ ]]; then
+            wave="${BASH_REMATCH[1]}"
+        fi
+    fi
     if [ "$(git branch --show-current)" = "$branch" ] && [ -z "$(git status --porcelain)" ]; then
         echo "[ship] $branch is already committed — pushing."
     else
@@ -335,6 +347,7 @@ _release-ship VERSION ISSUE="":
     body="The version bump to $version and its changelog, from \`just release\`."
     [ -z "$issue" ] || body="Closes #$issue"$'\n\n'"$body"
     body+=$'\n\n'"After the merge, \`just release-publish\` tags the merge commit $version and publishes the GitHub release."
+    [ -z "$wave" ] || body+=$'\n\n'"Issue: #$issue"$'\n'"Milestone: Wave $wave"
     url="$(gh pr create --base main --head "$branch" --title "Release $version" --body "$body")"
     commit="$(git rev-parse --short HEAD)"
     git switch -q main
@@ -342,9 +355,13 @@ _release-ship VERSION ISSUE="":
     echo ""
     echo "=== Release $version: $url ==="
     echo "Next: when its checks and riff/verify pass, it merges. Then run: just release-publish"
-    if [ -n "$issue" ]; then
+    if [ -n "$wave" ]; then
         echo "Ask riff to verify it:"
         echo "  riff post --to repo=n8behavior/bevy-td-sandbox,lead=true \"verify request: issue-$issue, branch $branch, commit $commit\""
+    elif [ -n "$issue" ]; then
+        echo "The issue #$issue is in no wave (milestone: ${milestone:-none}), so the pull request has no trailers Issue and Milestone, and riff cannot report its verify."
+    else
+        echo "With no release issue, the pull request has no trailers Issue and Milestone, and riff cannot report its verify."
     fi
 
 # Publish: tag the merge commit of the release, wait for its CI, create the GitHub release
