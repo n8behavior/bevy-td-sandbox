@@ -7,7 +7,9 @@
 
 use bevy::prelude::*;
 
+use crate::tower::components::TowerName;
 use crate::tower::upgrade::UpgradeKind;
+use crate::tuning::Tuned;
 
 use super::MortarStats;
 
@@ -45,9 +47,14 @@ impl UpgradeKind for ReloadKind {
     const LABEL: &'static str = "Reload";
     const FLOAT_COLOR: Color = Color::srgb(0.95, 0.55, 0.25);
 
-    type Tuning = MortarStats;
+    type Tuning = Tuned<MortarStats>;
 
-    fn cost(stats: &MortarStats, current_tier: u8, _base_cost: u32) -> u32 {
-        stats.reload_upgrade.costs[current_tier as usize]
+    fn cost(
+        stats: &Tuned<MortarStats>,
+        _tower: Option<&TowerName>,
+        current_tier: u8,
+        _base_cost: u32,
+    ) -> u32 {
+        stats.0.reload_upgrade.costs[current_tier as usize]
     }
 }

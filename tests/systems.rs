@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use bevy::asset::LoadState;
 use bevy::asset::io::embedded::EmbeddedAssetRegistry;
 use bevy::camera::{CameraProjection, ComputedCameraValues, RenderTargetInfo};
 use bevy::ecs::system::RunSystemOnce;
@@ -78,13 +79,13 @@ use bevy_td_sandbox::tower::systems::{
     default_fire_observer, on_tower_becomes_rubble, scrap_magnet_collect, slow_aura,
     turret_state_machine,
 };
-use bevy_td_sandbox::tower::tuning::{TowerRules, TowerStatsSystems};
+use bevy_td_sandbox::tower::tuning::{TowerRules, TowerStatsSystems, TowerTypeRules};
 use bevy_td_sandbox::tower::upgrade::{
     InspectedTower, PanelSections, Pickup, Primary, UpgradeApplied, UpgradeKind, UpgradePanel,
     UpgradeTrack, apply_repair, apply_track_upgrade, register_default_panel_sections,
     setup_upgrade_panel, update_upgrade_panel,
 };
-use bevy_td_sandbox::tuning::{Tuned, TuningFile};
+use bevy_td_sandbox::tuning::{Tuned, TuningData, TuningFile, parse};
 use bevy_td_sandbox::ui::hud::*;
 use bevy_td_sandbox::ui::tower_menu::{
     PaletteCost, TowerPaletteIndex, UNAFFORDABLE_COLOR, WavePreviewPanel, highlight_selected_tower,
@@ -553,7 +554,7 @@ fn placing_a_tower_leaves_the_pile() {
 /// at `RADIUS_1`, and `K`'s tables from `tuning`.
 fn assert_upgrade_leaves_the_pile<K: UpgradeKind>(tuning: K::Tuning) {
     let mut app = test_app();
-    app.insert_resource(Tuned(tuning.clone()));
+    app.insert_resource(tuning);
     insert_pile(&mut app, RADIUS_1);
     grow_pile_at_any_time(&mut app);
     app.init_resource::<ButtonInput<KeyCode>>();
@@ -584,7 +585,7 @@ fn assert_upgrade_leaves_the_pile<K: UpgradeKind>(tuning: K::Tuning) {
     );
     assert_eq!(
         wallet(&app),
-        RADIUS_1 - K::cost(&tuning, 0, 100),
+        RADIUS_1 - K::cost(app.world().resource::<K::Tuning>(), None, 0, 100),
         "the upgrade is paid"
     );
     assert_pile_unchanged(&app, RADIUS_1, &cells);
@@ -592,17 +593,17 @@ fn assert_upgrade_leaves_the_pile<K: UpgradeKind>(tuning: K::Tuning) {
 
 #[test]
 fn primary_upgrade_leaves_the_pile() {
-    assert_upgrade_leaves_the_pile::<Primary>(tower_rules());
+    assert_upgrade_leaves_the_pile::<Primary>(tower_type_rules());
 }
 
 #[test]
 fn pickup_upgrade_leaves_the_pile() {
-    assert_upgrade_leaves_the_pile::<Pickup>(tower_rules());
+    assert_upgrade_leaves_the_pile::<Pickup>(tower_type_rules());
 }
 
 #[test]
 fn mortar_reload_upgrade_leaves_the_pile() {
-    assert_upgrade_leaves_the_pile::<ReloadKind>(mortar_file());
+    assert_upgrade_leaves_the_pile::<ReloadKind>(Tuned(mortar_file()));
 }
 
 #[test]
@@ -2838,14 +2839,25 @@ fn inspected_tower_app(name: &'static str) -> (App, Entity) {
     app.world_mut()
         .run_system_once(setup_upgrade_panel)
         .expect("panel setup runs");
-    let tower = spawn_tower(&mut app, name);
-    let cost = blueprint_cost(&app, name);
+    let tower = placed_tower(&mut app, name);
+    inspect(&mut app, tower);
+    (app, tower)
+}
+
+/// Spawns a tower of the type `name`, placed and paid for.
+fn placed_tower(app: &mut App, name: &'static str) -> Entity {
+    let tower = spawn_tower(app, name);
+    let cost = blueprint_cost(app, name);
     app.world_mut()
         .entity_mut(tower)
         .insert((TowerState::Active, TowerCost(cost)));
+    tower
+}
+
+/// Inspects `tower`, and updates, so the upgrade panel shows it.
+fn inspect(app: &mut App, tower: Entity) {
     app.insert_resource(InspectedTower(Some(tower)));
     app.update();
-    (app, tower)
 }
 
 /// The one text of the upgrade panel that starts with `prefix`.
@@ -2959,6 +2971,191 @@ fn reloaded_mortar_reload_costs_apply_to_a_placed_mortar() {
     press_key(&mut app, KeyCode::KeyL);
     assert_eq!(track_tier::<ReloadKind>(&app, tower), 1);
     assert_eq!(wallet(&app), INSPECT_SCRAP - 80, "the new cost is paid");
+}
+
+// ---------------------------------------------------------------------------
+// A tower type's own rules: an override in its file
+// ---------------------------------------------------------------------------
+
+/// The Scrap Gun's shipped `stats.ron`.
+const SCRAP_GUN_FILE: &str = include_str!("../src/tower/scrap_gun/stats.ron");
+
+/// The shipped `src/tower/stats.ron`.
+const TOWER_RULES_FILE: &str = include_str!("../src/tower/stats.ron");
+
+/// The Scrap Gun's file with its own pickup costs, a RON list.
+fn scrap_gun_with_pickup_costs(costs: &str) -> String {
+    with_rules(SCRAP_GUN_FILE, &format!("(pickup: (costs: {costs}))"))
+}
+
+/// What `just run` does when the tuning file of `T` is saved as `text`:
+/// `embedded_watcher` puts it in the embedded registry, and the asset
+/// server reloads it. Updates until the game has the new values, or until
+/// the load fails, and returns its error.
+fn save_tuning_file<T: TuningData + PartialEq>(app: &mut App, text: &str) -> Result<(), String> {
+    let path = app.world().resource::<TuningFile<T>>().path.clone();
+    app.world()
+        .resource::<EmbeddedAssetRegistry>()
+        .insert_asset(PathBuf::new(), path.path(), text.as_bytes().to_vec());
+    app.world().resource::<AssetServer>().reload(path);
+    if let Ok(values) = parse::<T>(text.as_bytes()) {
+        update_until(app, |world| world.resource::<Tuned<T>>().0 == values);
+        return Ok(());
+    }
+    let mut error = String::new();
+    update_until(app, |world| {
+        let handle = &world.resource::<TuningFile<T>>().handle;
+        match world.resource::<AssetServer>().load_state(handle) {
+            LoadState::Failed(err) => {
+                error = err.to_string();
+                true
+            }
+            _ => false,
+        }
+    });
+    app.update();
+    Err(error)
+}
+
+/// With pickup costs in the Scrap Gun's file, a Scrap Gun's M upgrade
+/// costs them, and an Explosive's still costs the shared value.
+#[test]
+fn a_scrap_gun_override_of_pickup_costs_is_for_scrap_guns_alone() {
+    let (mut app, scrap_gun) = inspected_tower_app("ScrapGun");
+    load_tuning::<ScrapGunStats>(&mut app);
+    let explosive = placed_tower(&mut app, "Explosive");
+    save_tuning_file::<ScrapGunStats>(&mut app, &scrap_gun_with_pickup_costs("[30, 60, 90]"))
+        .unwrap();
+
+    press_key(&mut app, KeyCode::KeyM);
+    assert_eq!(track_tier::<Pickup>(&app, scrap_gun), 1);
+    assert_eq!(wallet(&app), INSPECT_SCRAP - 30, "the Scrap Gun's own cost");
+
+    inspect(&mut app, explosive);
+    press_key(&mut app, KeyCode::KeyM);
+    assert_eq!(track_tier::<Pickup>(&app, explosive), 1);
+    assert_eq!(wallet(&app), INSPECT_SCRAP - 30 - 25, "the shared cost");
+}
+
+/// An override of `primary.cost_mult` alone changes a Scrap Gun's U
+/// upgrade, and keeps every other shared table for the Scrap Gun.
+#[test]
+fn an_override_of_one_table_keeps_the_other_shared_tables() {
+    let (mut app, tower) = inspected_tower_app("ScrapGun");
+    load_tuning::<ScrapGunStats>(&mut app);
+    let saved = with_rules(SCRAP_GUN_FILE, "(primary: (cost_mult: [2.0, 3.0]))");
+    save_tuning_file::<ScrapGunStats>(&mut app, &saved).unwrap();
+
+    let mut expected = tower_rules();
+    expected.primary.cost_mult = vec![2.0, 3.0];
+    let rules = app.world().resource::<TowerTypeRules>();
+    assert_eq!(rules.of("ScrapGun"), &expected);
+    assert_eq!(rules.of("Explosive"), &tower_rules());
+
+    let base = component::<BaseCost>(&app, tower).0;
+    assert_eq!(
+        panel_line(&mut app, "[U] Upgrade"),
+        format!("[U] Upgrade: ${}", base * 2)
+    );
+    assert_eq!(panel_line(&mut app, "[M] Pickup"), "[M] Pickup: $25");
+    assert_eq!(
+        panel_line(&mut app, "[RMB] Sell"),
+        format!("[RMB] Sell: +${}", base * 60 / 100)
+    );
+    press_key(&mut app, KeyCode::KeyU);
+    assert_eq!(
+        wallet(&app),
+        INSPECT_SCRAP - base * 2,
+        "the override is paid"
+    );
+}
+
+/// Saving the Scrap Gun's file with its own pickup costs changes the next
+/// M upgrade of a Scrap Gun placed before it, and its panel, at once.
+/// Saving the shared file then changes what the types do not override:
+/// the Explosive's pickup cost, and the refund of both. The Scrap Gun
+/// keeps its own pickup costs.
+#[test]
+fn saved_tower_and_shared_files_apply_at_once_to_each_type() {
+    let (mut app, scrap_gun) = inspected_tower_app("ScrapGun");
+    load_tuning::<ScrapGunStats>(&mut app);
+    load_tuning::<TowerRules>(&mut app);
+    let explosive = placed_tower(&mut app, "Explosive");
+    assert_eq!(panel_line(&mut app, "[M] Pickup"), "[M] Pickup: $25");
+
+    save_tuning_file::<ScrapGunStats>(&mut app, &scrap_gun_with_pickup_costs("[30, 60, 90]"))
+        .unwrap();
+    assert_eq!(panel_line(&mut app, "[M] Pickup"), "[M] Pickup: $30");
+    press_key(&mut app, KeyCode::KeyM);
+    assert_eq!(wallet(&app), INSPECT_SCRAP - 30, "the new cost is paid");
+    assert_eq!(panel_line(&mut app, "[M] Pickup"), "[M] Pickup: $60");
+
+    let saved = TOWER_RULES_FILE
+        .replace("costs: [25, 50, 75]", "costs: [40, 55, 75]")
+        .replace("sell_refund_percent: 60", "sell_refund_percent: 50");
+    assert!(
+        saved.contains("costs: [40, 55, 75]") && saved.contains("sell_refund_percent: 50"),
+        "the saved file has the new values"
+    );
+    save_tuning_file::<TowerRules>(&mut app, &saved).unwrap();
+    assert_eq!(
+        panel_line(&mut app, "[M] Pickup"),
+        "[M] Pickup: $60",
+        "the Scrap Gun's own cost"
+    );
+    let refund = component::<TowerCost>(&app, scrap_gun).0 / 2;
+    assert_eq!(
+        panel_line(&mut app, "[RMB] Sell"),
+        format!("[RMB] Sell: +${refund}"),
+        "the shared refund"
+    );
+
+    inspect(&mut app, explosive);
+    assert_eq!(panel_line(&mut app, "[M] Pickup"), "[M] Pickup: $40");
+    press_key(&mut app, KeyCode::KeyM);
+    assert_eq!(wallet(&app), INSPECT_SCRAP - 30 - 40, "the new shared cost");
+}
+
+/// A Scrap Gun file saved with a pickup cost table of the wrong length is
+/// rejected with an error that names the file and the field, and the
+/// values of the file before it stay.
+#[test]
+fn a_bad_override_names_the_file_and_the_field_and_keeps_the_old_values() {
+    let (mut app, _) = inspected_tower_app("ScrapGun");
+    load_tuning::<ScrapGunStats>(&mut app);
+    save_tuning_file::<ScrapGunStats>(&mut app, &scrap_gun_with_pickup_costs("[30, 60, 90]"))
+        .unwrap();
+    let before = app.world().resource::<Tuned<ScrapGunStats>>().0.clone();
+
+    let error =
+        save_tuning_file::<ScrapGunStats>(&mut app, &scrap_gun_with_pickup_costs("[30, 60]"))
+            .unwrap_err();
+
+    assert!(error.contains("tower/scrap_gun/stats.ron"), "{error}");
+    assert!(error.contains("`rules.pickup.costs`"), "{error}");
+    assert!(error.contains("must have 3 entries"), "{error}");
+    assert_eq!(app.world().resource::<Tuned<ScrapGunStats>>().0, before);
+    let rules = app.world().resource::<TowerTypeRules>();
+    assert_eq!(rules.of("ScrapGun").pickup.costs, [30, 60, 90]);
+    assert_eq!(panel_line(&mut app, "[M] Pickup"), "[M] Pickup: $30");
+    press_key(&mut app, KeyCode::KeyM);
+    assert_eq!(wallet(&app), INSPECT_SCRAP - 30, "the old override is paid");
+}
+
+/// The shipped tower files override nothing: every type has the shared
+/// rules.
+#[test]
+fn every_tower_type_has_the_shared_rules() {
+    let app = tower_app();
+    let rules = app.world().resource::<TowerTypeRules>();
+    for blueprint in &app.world().resource::<TowerRegistry>().blueprints {
+        assert_eq!(
+            rules.of(blueprint.name),
+            &tower_rules(),
+            "{}",
+            blueprint.name
+        );
+    }
 }
 
 // ===========================================================================
@@ -3679,7 +3876,7 @@ impl Purchase {
     fn cost(self) -> u32 {
         match self {
             Self::Place => TEST_TOWER_COST,
-            Self::Upgrade => Primary::cost(&tower_rules(), 0, SHOP_TOWER_BASE_COST),
+            Self::Upgrade => Primary::cost(&tower_type_rules(), None, 0, SHOP_TOWER_BASE_COST),
             Self::Repair => SHOP_REPAIR_COST,
         }
     }
@@ -5467,7 +5664,7 @@ fn a_placement_starts_the_towers_record_with_its_cost() {
 /// upgrades, as the tower's `TowerCost` does.
 fn assert_upgrades_add_to_the_cost<K: UpgradeKind>(tuning: K::Tuning) {
     let mut app = test_app();
-    app.insert_resource(Tuned(tuning.clone()));
+    app.insert_resource(tuning);
     insert_pile(&mut app, 10_000);
     add_tower_records(&mut app);
     app.init_resource::<ButtonInput<KeyCode>>();
@@ -5501,7 +5698,8 @@ fn assert_upgrades_add_to_the_cost<K: UpgradeKind>(tuning: K::Tuning) {
     press_key(&mut app, K::KEY);
 
     assert_eq!(component::<UpgradeTrack<K>>(&app, tower).tier, 2);
-    let upgrades = K::cost(&tuning, 0, 100) + K::cost(&tuning, 1, 100);
+    let tuning = app.world().resource::<K::Tuning>();
+    let upgrades = K::cost(tuning, None, 0, 100) + K::cost(tuning, None, 1, 100);
     let record = tower_record(&app, &id);
     assert_eq!(record.invested, 100 + upgrades, "{} upgrades", K::LABEL);
     assert_eq!(record.invested, component::<TowerCost>(&app, tower).0);
@@ -5510,17 +5708,17 @@ fn assert_upgrades_add_to_the_cost<K: UpgradeKind>(tuning: K::Tuning) {
 
 #[test]
 fn primary_upgrades_add_to_the_towers_cost() {
-    assert_upgrades_add_to_the_cost::<Primary>(tower_rules());
+    assert_upgrades_add_to_the_cost::<Primary>(tower_type_rules());
 }
 
 #[test]
 fn pickup_upgrades_add_to_the_towers_cost() {
-    assert_upgrades_add_to_the_cost::<Pickup>(tower_rules());
+    assert_upgrades_add_to_the_cost::<Pickup>(tower_type_rules());
 }
 
 #[test]
 fn mortar_reload_upgrades_add_to_the_towers_cost() {
-    assert_upgrades_add_to_the_cost::<ReloadKind>(mortar_file());
+    assert_upgrades_add_to_the_cost::<ReloadKind>(Tuned(mortar_file()));
 }
 
 #[test]

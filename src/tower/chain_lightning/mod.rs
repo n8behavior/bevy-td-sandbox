@@ -14,7 +14,8 @@ use crate::states::{GameState, PlayPhase};
 use crate::tower::components::*;
 use crate::tower::events::TowerFired;
 use crate::tower::tuning::{
-    TowerRules, TowerStats, TowerStatsPlugin, require_cost, require_multipliers,
+    TowerRulesOverride, TowerStats, TowerStatsPlugin, TowerTypeRules, require_cost,
+    require_multipliers,
 };
 use crate::tower::upgrade::{Pickup, Primary, UpgradeTrack};
 use crate::tuning::{Tuned, TuningData, embedded_tuning, require_positive};
@@ -38,6 +39,10 @@ pub struct ChainLightningStats {
     pub damage_falloff: f32,
     pub collect_range: f32,
     pub primary: ChainLightningTables,
+    /// The type's overrides of the shared rules of `src/tower/stats.ron`:
+    /// none unless the file has `rules`.
+    #[serde(default)]
+    pub rules: TowerRulesOverride,
 }
 
 /// Chain Lightning's own tables for the [`Primary`] upgrade. The shared
@@ -53,6 +58,7 @@ pub struct ChainLightningTables {
 impl TuningData for ChainLightningStats {
     fn validate(&self) -> Result<(), String> {
         require_cost(self.cost)?;
+        self.rules.validate()?;
         require_positive("range", self.range)?;
         require_positive("cooldown", self.cooldown)?;
         require_positive("arc_range", self.arc_range)?;
@@ -66,6 +72,10 @@ impl TowerStats for ChainLightningStats {
 
     fn cost(&self) -> u32 {
         self.cost
+    }
+
+    fn rules(&self) -> &TowerRulesOverride {
+        &self.rules
     }
 }
 
@@ -144,8 +154,10 @@ fn register(mut registry: ResMut<TowerRegistry>, stats: Res<Tuned<ChainLightning
             // `stats.ron` shows on the next spawn.
             cmds.queue(|mut entity: EntityWorldMut| {
                 let stats = entity.resource::<Tuned<ChainLightningStats>>().0.clone();
-                let health =
-                    TowerHealth::for_cost(stats.cost, &entity.resource::<Tuned<TowerRules>>().0);
+                let rules = entity
+                    .resource::<TowerTypeRules>()
+                    .of(ChainLightningStats::NAME);
+                let health = TowerHealth::for_cost(stats.cost, rules);
                 entity.insert((
                     ChainLightning {
                         damage: Damage(stats.damage),

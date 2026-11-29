@@ -31,8 +31,8 @@ use crate::states::{GameState, PlayPhase};
 use crate::tower::components::*;
 use crate::tower::events::TowerFired;
 use crate::tower::tuning::{
-    AoeStats, TowerRules, TowerStats, TowerStatsPlugin, require_cost, require_costs,
-    require_multipliers,
+    AoeStats, TowerRulesOverride, TowerStats, TowerStatsPlugin, TowerTypeRules, require_cost,
+    require_costs, require_multipliers,
 };
 use crate::tower::upgrade::{Pickup, Primary, UpgradeApplied, UpgradeTrack, apply_track_upgrade};
 use crate::tuning::{Tuned, TuningData, embedded_tuning, require_positive};
@@ -58,6 +58,10 @@ pub struct MortarStats {
     pub reload_upgrade: ReloadTables,
     pub collect_range: f32,
     pub projectile_speed: f32,
+    /// The type's overrides of the shared rules of `src/tower/stats.ron`:
+    /// none unless the file has `rules`.
+    #[serde(default)]
+    pub rules: TowerRulesOverride,
 }
 
 /// The tables of the Mortar's reload upgrade ([`ReloadKind`]).
@@ -73,6 +77,7 @@ pub struct ReloadTables {
 impl TuningData for MortarStats {
     fn validate(&self) -> Result<(), String> {
         require_cost(self.cost)?;
+        self.rules.validate()?;
         require_positive("range", self.range)?;
         require_positive("cooldown", self.cooldown)?;
         require_positive("aim_tolerance", self.aim_tolerance)?;
@@ -90,6 +95,10 @@ impl TowerStats for MortarStats {
 
     fn cost(&self) -> u32 {
         self.cost
+    }
+
+    fn rules(&self) -> &TowerRulesOverride {
+        &self.rules
     }
 }
 
@@ -177,8 +186,8 @@ fn register(mut registry: ResMut<TowerRegistry>, stats: Res<Tuned<MortarStats>>)
             // `stats.ron` shows on the next spawn.
             cmds.queue(|mut entity: EntityWorldMut| {
                 let stats = entity.resource::<Tuned<MortarStats>>().0.clone();
-                let health =
-                    TowerHealth::for_cost(stats.cost, &entity.resource::<Tuned<TowerRules>>().0);
+                let rules = entity.resource::<TowerTypeRules>().of(MortarStats::NAME);
+                let health = TowerHealth::for_cost(stats.cost, rules);
                 entity.insert((
                     Turret::new(
                         Damage(stats.damage),

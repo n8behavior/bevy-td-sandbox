@@ -319,8 +319,11 @@ A tower type also:
 
 - Implements `TowerStats` (`src/tower/tuning.rs`): `NAME` is its blueprint's
   name, and `cost()` its one cost field. The blueprint's `cost`, `BaseCost`
-  and HP (`TowerHealth::for_cost`, times `TowerRules::hp_per_cost`) all
-  come from it.
+  and HP (`TowerHealth::for_cost`, times the `hp_per_cost` of its type)
+  all come from it.
+- Has a `#[serde(default)] pub rules: TowerRulesOverride` field, which
+  `rules()` returns and `validate` checks with `self.rules.validate()?`
+  (see "Shared tower rules" below).
 - Adds `TowerStatsPlugin::<MyStats>` after `embedded_tuning!`, and reads
   `Tuned<MyStats>` in its `register` for the blueprint's cost at Startup.
 - Shows a reload at once. `TowerStatsPlugin` sets the blueprint's cost
@@ -339,10 +342,33 @@ the `Primary` (U) and `Pickup` (M) upgrades, `hp_per_cost`, and the repair
 and sell rates. A table that one tower uses alone is in that tower's file:
 Chain Lightning's `primary.arc_range`, the Mortar's `reload_upgrade`.
 
+- **A tower type can override them.** The `rules` field of its file
+  (`TowerRulesOverride`) has the shape of `TowerRules`, with each field
+  optional. A table or rate that it sets replaces the shared one whole,
+  for that type alone; the others come from the shared file. Nothing
+  merges inside one table. In `scrap_gun/stats.ron`:
+  ```ron
+  rules: (
+      pickup: ( costs: [30, 60, 90] ),
+  ),
+  ```
+  The shipped files override nothing. An optional field is written bare,
+  not as `Some(...)` (`tuning::ron_options`).
+- **Read the rules of a tower's type**, not `Tuned<TowerRules>`:
+  `TowerTypeRules::of_tower` with the tower's `TowerName`, or `of` with a
+  blueprint name. A tower without a `TowerName` (a test tower) has the
+  shared rules. In `TowerStatsSystems`, `TowerStatsPlugin` sets a type's
+  override, and `TowerPlugin` sets the shared rules.
+- **An override passes the checks of the shared file.** A tower type's
+  `validate` calls `self.rules.validate()`, which names a field as
+  `rules.pickup.costs`. A bad file on reload is logged with its path, and
+  the old values stay. Each check is of one table or rate, so a valid
+  override over a valid shared file is valid.
 - **A table applies from the next action, on every tower.** Upgrades,
   repairs, sales and the upgrade panel read the tables when they happen,
-  so a reload also changes them for towers placed before it.
-  `hp_per_cost` is a spawn value: it applies to towers placed after it.
+  so a reload of the shared file or of a type's file also changes them
+  for towers placed before it. `hp_per_cost` is a spawn value: it applies
+  to towers placed after it.
 - **Upgrades use ratio math** (`live *= new[t + 1] / new[t]`), so a tower
   upgraded after a multiplier change ends between the old curve and the
   new one. To judge a new curve, place a new tower.
@@ -350,18 +376,22 @@ Chain Lightning's `primary.arc_range`, the Mortar's `reload_upgrade`.
   `validate()` checks each table against it: `require_multipliers` (an
   entry per tier, `MAX_TIER + 1`, the first 1.0, each above 0) and
   `require_costs` (an entry per upgrade, `MAX_TIER`).
-- **A cost takes its table.** `UpgradeKind::Tuning` is the file of a
-  track's tables, and `UpgradeKind::cost(tuning, tier, base_cost)` reads
-  it: `apply_track_upgrade::<K>` passes `Tuned<K::Tuning>`, and a panel
-  section reads it from the world.
+- **A cost takes its table.** `UpgradeKind::Tuning` is the resource of a
+  track's tables: `TowerTypeRules` for U and M, `Tuned<MortarStats>` for
+  the Mortar's L. `UpgradeKind::cost(tuning, tower, tier, base_cost)`
+  reads the tables of the tower's type (`tower` is its `TowerName`):
+  `apply_track_upgrade::<K>` passes `Res<K::Tuning>`, and a panel section
+  reads it from the world.
 - **The panel shows a reload at once.** `update_upgrade_panel` rebuilds
-  when `Tuned<TowerRules>` or `TowerRegistry` changes (a tower file reload
-  changes the registry), and the next-tier previews
-  (`rebuild_common_stats`, `rebuild_chain_panel_stats`) rebuild on a
-  reload of the file they read.
+  when `TowerTypeRules` or `TowerRegistry` changes (a reload of the shared
+  file changes the first, and a tower file reload changes both), and the
+  next-tier previews (`rebuild_common_stats`, `rebuild_chain_panel_stats`)
+  rebuild on a reload of the file they read.
 - A test app without `TowerPlugin` that runs upgrades, repairs, sales or
-  the panel calls `insert_tower_rules()` (`test_helpers.rs`);
-  `tower_rules()` gives the shipped values.
+  the panel calls `insert_tower_rules()` (`test_helpers.rs`), which
+  inserts `tower_type_rules()`: the shared rules and no override.
+  `tower_rules()` gives the shipped values, and `with_rules(file, rules)`
+  adds a `rules` field to the text of a tower file.
 
 ## Gameplay Records
 

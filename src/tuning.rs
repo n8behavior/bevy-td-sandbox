@@ -46,9 +46,16 @@ pub fn require_non_negative(field: &str, value: f32) -> Result<(), String> {
     }
 }
 
-/// Parses a tuning file and validates its values.
+/// How a tuning file is read. An optional field is written bare, as
+/// `costs: [30, 60, 90]`, not `Some([30, 60, 90])` (RON's `implicit_some`).
+pub fn ron_options() -> ron::Options {
+    ron::Options::default().with_default_extension(ron::extensions::Extensions::IMPLICIT_SOME)
+}
+
+/// Parses a tuning file, as [`ron_options`] reads it, and validates its
+/// values.
 pub fn parse<T: TuningData>(bytes: &[u8]) -> Result<T, TuningError> {
-    let values: T = ron::de::from_bytes(bytes)?;
+    let values: T = ron_options().from_bytes(bytes)?;
     values.validate().map_err(TuningError::Invalid)?;
     Ok(values)
 }

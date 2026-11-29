@@ -128,7 +128,8 @@ fn render_mortar_section(world: &mut World, panel: Entity, tower: Entity, spenda
     };
 
     let (text, color) = if track_tier < ReloadKind::MAX_TIER {
-        let cost = ReloadKind::cost(&world.resource::<Tuned<MortarStats>>().0, track_tier, 0);
+        let stats = world.resource::<Tuned<MortarStats>>();
+        let cost = ReloadKind::cost(stats, None, track_tier, 0);
         let color = if spendable >= cost {
             RELOAD_LABEL_COLOR
         } else {

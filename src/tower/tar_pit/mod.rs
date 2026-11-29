@@ -4,7 +4,9 @@ use serde::Deserialize;
 use crate::common::constants::COLLECTION_AURA_COLOR;
 use crate::common::shapes::Shape;
 use crate::tower::components::*;
-use crate::tower::tuning::{SlowStats, TowerStats, TowerStatsPlugin, require_cost};
+use crate::tower::tuning::{
+    SlowStats, TowerRulesOverride, TowerStats, TowerStatsPlugin, require_cost,
+};
 use crate::tower::upgrade::{Pickup, Primary, UpgradeTrack};
 use crate::tuning::{Tuned, TuningData, embedded_tuning, require_positive};
 
@@ -19,11 +21,16 @@ pub struct TarPitStats {
     pub range: f32,
     pub slow: SlowStats,
     pub collect_range: f32,
+    /// The type's overrides of the shared rules of `src/tower/stats.ron`:
+    /// none unless the file has `rules`.
+    #[serde(default)]
+    pub rules: TowerRulesOverride,
 }
 
 impl TuningData for TarPitStats {
     fn validate(&self) -> Result<(), String> {
         require_cost(self.cost)?;
+        self.rules.validate()?;
         require_positive("range", self.range)?;
         self.slow.validate()?;
         require_positive("collect_range", self.collect_range)
@@ -35,6 +42,10 @@ impl TowerStats for TarPitStats {
 
     fn cost(&self) -> u32 {
         self.cost
+    }
+
+    fn rules(&self) -> &TowerRulesOverride {
+        &self.rules
     }
 }
 

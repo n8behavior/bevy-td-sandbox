@@ -6,7 +6,8 @@
 //! Each tower type registers a `TowerBlueprint` via its plugin, and reads
 //! its numbers from the `stats.ron` in its module (`tuning`). The rules of
 //! every tower (upgrade tables, HP, repair and sale) are in the `stats.ron`
-//! next to this file (`tuning::TowerRules`). Ring visuals
+//! next to this file (`tuning::TowerRules`), and a type's file can
+//! override them for that type (`tuning::TowerTypeRules`). Ring visuals
 //! (range, slow-aura, collection-aura) are spawned reactively when the
 //! corresponding config component (`RangeRingConfig`, `SlowAuraRingConfig`,
 //! `CollectionAuraRingConfig`) is added to an entity.
@@ -28,7 +29,7 @@ pub mod upgrade;
 
 use crate::shader::{CircleMaterial, CircleMesh};
 use crate::states::{GameState, PlayPhase};
-use crate::tuning::{TuningReloadSystems, embedded_tuning};
+use crate::tuning::{Tuned, TuningReloadSystems, embedded_tuning};
 use bevy::prelude::*;
 use bevy::sprite_render::MeshMaterial2d;
 
@@ -268,6 +269,18 @@ pub struct TowerPlugin;
 impl Plugin for TowerPlugin {
     fn build(&self, app: &mut App) {
         embedded_tuning!(app, tuning::TowerRules, "stats.ron");
+        let shared = app
+            .world()
+            .resource::<Tuned<tuning::TowerRules>>()
+            .0
+            .clone();
+        app.insert_resource(tuning::TowerTypeRules::new(shared))
+            .add_systems(
+                Update,
+                tuning::apply_tower_rules
+                    .run_if(resource_changed::<Tuned<tuning::TowerRules>>)
+                    .in_set(tuning::TowerStatsSystems),
+            );
         app.init_resource::<placement::SelectedTower>()
             .init_resource::<TowerRegistry>()
             .init_resource::<TowerSerials>()
