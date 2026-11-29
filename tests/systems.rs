@@ -6,8 +6,11 @@ use bevy::asset::io::embedded::EmbeddedAssetRegistry;
 use bevy::camera::{CameraProjection, ComputedCameraValues, RenderTargetInfo};
 use bevy::ecs::system::RunSystemOnce;
 use bevy::prelude::*;
+use bevy::render::RenderPlugin;
+use bevy::render::settings::{RenderCreation, WgpuSettings};
 use bevy::time::TimeUpdateStrategy;
-use bevy::window::WindowResolution;
+use bevy::ui::{ComputedNode, UiGlobalTransform};
+use bevy::window::{ExitCondition, WindowResolution};
 use bevy_northstar::prelude::*;
 use bevy_td_sandbox::audio::{GameAudioPlugin, GameSound, PlaySound};
 use bevy_td_sandbox::camera::components::{CameraController, ScreenShake};
@@ -65,7 +68,7 @@ use bevy_td_sandbox::tower::mortar::components::ReloadKind;
 use bevy_td_sandbox::tower::mortar::{MortarPlugin, MortarStats};
 use bevy_td_sandbox::tower::placement::{
     SelectedTower, SellText, confirm_tower_placement, handle_tower_selection, reset_tower_serials,
-    sell_tower, sell_towers_under_pile, update_placing_tower,
+    sell_tower, sell_towers_under_pile, spawn_preview, update_placing_tower,
 };
 use bevy_td_sandbox::tower::scrap_gun::ScrapGunStats;
 use bevy_td_sandbox::tower::scrap_magnet::ScrapMagnetStats;
@@ -75,9 +78,9 @@ use bevy_td_sandbox::tower::systems::{
 };
 use bevy_td_sandbox::tower::tuning::{TowerRules, TowerStatsSystems};
 use bevy_td_sandbox::tower::upgrade::{
-    InspectedTower, Magnet, PanelSections, Primary, UpgradeApplied, UpgradeKind, UpgradeTrack,
-    apply_repair, apply_track_upgrade, register_default_panel_sections, setup_upgrade_panel,
-    update_upgrade_panel,
+    InspectedTower, Magnet, PanelSections, Primary, UpgradeApplied, UpgradeKind, UpgradePanel,
+    UpgradeTrack, apply_repair, apply_track_upgrade, register_default_panel_sections,
+    setup_upgrade_panel, update_upgrade_panel,
 };
 use bevy_td_sandbox::tuning::{Tuned, TuningFile};
 use bevy_td_sandbox::ui::hud::*;
@@ -5434,4 +5437,130 @@ fn a_rubble_magnet_records_no_slow_time() {
     ));
 
     assert_eq!(slow_time_over(&mut app, &magnet, 30), 0.0);
+}
+
+// ---------------------------------------------------------------------------
+// Layout at 1280x720: the tower panel and the wave preview don't touch
+// ---------------------------------------------------------------------------
+
+/// The game in a 1280x720 window, with no window system, renderer or log,
+/// in Classic `Playing`, Building. The UI lays itself out as in the game.
+fn game_at_1280x720() -> App {
+    let mut app = App::new();
+    app.add_plugins(
+        DefaultPlugins
+            .build()
+            .disable::<bevy::winit::WinitPlugin>()
+            .disable::<bevy::log::LogPlugin>()
+            .set(RenderPlugin {
+                render_creation: RenderCreation::Automatic(Box::new(WgpuSettings {
+                    backends: None,
+                    ..default()
+                })),
+                ..default()
+            })
+            .set(WindowPlugin {
+                primary_window: Some(Window {
+                    resolution: WindowResolution::new(1280, 720).with_scale_factor_override(1.0),
+                    ..default()
+                }),
+                exit_condition: ExitCondition::DontExit,
+                close_when_requested: false,
+                ..default()
+            })
+            .set(AssetPlugin {
+                watch_for_changes_override: Some(false),
+                ..default()
+            }),
+    );
+    bevy_td_sandbox::add_game_plugins(&mut app);
+    app.finish();
+    app.cleanup();
+    app.update();
+    set_game_state(&mut app, GameState::Playing);
+    app
+}
+
+/// The entity with the component `T`.
+fn single_with<T: Component>(app: &mut App) -> Entity {
+    let world = app.world_mut();
+    world
+        .query_filtered::<Entity, With<T>>()
+        .single(world)
+        .unwrap()
+}
+
+/// The top and the bottom of `entity`'s UI node, in logical pixels from
+/// the top of the window.
+fn node_span(app: &App, entity: Entity) -> (f32, f32) {
+    let node = component::<ComputedNode>(app, entity);
+    let center = component::<UiGlobalTransform>(app, entity).translation;
+    let half = node.size().y / 2.0;
+    let scale = node.inverse_scale_factor();
+    ((center.y - half) * scale, (center.y + half) * scale)
+}
+
+/// The tallest tower panel is a damaged tier 1 Mortar's, with its stats
+/// section. The tallest wave preview is the Building preview of the wave
+/// with the most enemy types. #78 measured them without the stats section.
+#[test]
+fn the_tallest_tower_panel_and_wave_preview_do_not_touch_at_1280x720() {
+    let mut app = game_at_1280x720();
+    let world = app.world_mut();
+    let mut waves = world.resource_mut::<WaveManager>();
+    let widest = (0..waves.waves.len())
+        .max_by_key(|&wave| waves.waves[wave].enemies.len())
+        .unwrap();
+    waves.current_wave = widest as u32;
+
+    // A Mortar placed for its cost and damaged, its Repair line showing.
+    let mortar = world
+        .run_system_once(|mut commands: Commands, registry: Res<TowerRegistry>| {
+            let blueprint = registry.blueprints.iter().find(|b| b.name == "Mortar");
+            spawn_preview(&mut commands, blueprint.unwrap())
+        })
+        .unwrap();
+    let cost = world.get::<BaseCost>(mortar).unwrap().0;
+    let id = TowerId {
+        kind: "Mortar",
+        serial: 1,
+        cell: IVec2::new(3, 3),
+    };
+    let mut tower = world.entity_mut(mortar);
+    tower
+        .insert((
+            TowerState::Active,
+            id,
+            TowerCost(cost),
+            GridCell { coord: id.cell },
+        ))
+        .remove::<PlacementValid>();
+    let mut health = tower.get_mut::<TowerHealth>().unwrap();
+    health.current = health.max * 0.4;
+    world.write_message(TowerPlaced { tower: id, cost });
+    app.update();
+    app.insert_resource(InspectedTower(Some(mortar)));
+    app.update();
+
+    let panel = single_with::<UpgradePanel>(&mut app);
+    let texts: Vec<String> = component::<Children>(&app, panel)
+        .iter()
+        .filter_map(|line| app.world().get::<Text>(line).map(|text| text.0.clone()))
+        .collect();
+    for line in ["PAID OFF: not yet", "[L] Reload", "[R] Repair"] {
+        assert!(
+            texts.iter().any(|text| text.starts_with(line)),
+            "no {line:?} in {texts:?}"
+        );
+    }
+    let (panel_top, panel_bottom) = node_span(&app, panel);
+    let preview = single_with::<WavePreviewPanel>(&mut app);
+    let (preview_top, preview_bottom) = node_span(&app, preview);
+    assert!(
+        preview_bottom < panel_top,
+        "the preview ({:.0} px, down to {preview_bottom:.0}) reaches the panel \
+         ({:.0} px, from {panel_top:.0})",
+        preview_bottom - preview_top,
+        panel_bottom - panel_top,
+    );
 }

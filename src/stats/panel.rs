@@ -76,34 +76,23 @@ pub fn stats_lines(record: &TowerRecord, layout: StatsLayout) -> [String; 3] {
     [combat.join("  "), economy, paid_off]
 }
 
-/// The stats lines of the placed tower `tower`, if it has a record.
-fn lines_of(
-    tower: &TowerId,
-    slows: bool,
-    takes_damage: bool,
-    records: &TowerRecords,
-) -> Option<[String; 3]> {
-    let layout = StatsLayout {
-        slows,
-        takes_damage,
-    };
-    records.get(tower).map(|record| stats_lines(record, layout))
-}
-
 /// Panel section: the three stats lines of the inspected tower.
 fn render_tower_stats_section(world: &mut World, panel: Entity, tower: Entity, _spendable: u32) {
     let entity = world.entity(tower);
     let Some(id) = entity.get::<TowerId>() else {
         return;
     };
-    let Some(records) = world.get_resource::<TowerRecords>() else {
+    let Some(record) = world
+        .get_resource::<TowerRecords>()
+        .and_then(|records| records.get(id))
+    else {
         return;
     };
-    let slows = entity.contains::<SlowOnHit>();
-    let takes_damage = entity.contains::<TowerHealth>();
-    let Some(lines) = lines_of(id, slows, takes_damage, records) else {
-        return;
+    let layout = StatsLayout {
+        slows: entity.contains::<SlowOnHit>(),
+        takes_damage: entity.contains::<TowerHealth>(),
     };
+    let lines = stats_lines(record, layout);
     for (line, text) in lines.into_iter().enumerate() {
         let row = world
             .spawn((
@@ -141,9 +130,16 @@ pub fn refresh_tower_stats_rows(
     let Ok((id, slows, takes_damage)) = towers.get(tower) else {
         return;
     };
-    let Some(lines) = lines_of(id, slows, takes_damage, &records) else {
+    let Some(record) = records.get(id) else {
         return;
     };
+    let lines = stats_lines(
+        record,
+        StatsLayout {
+            slows,
+            takes_damage,
+        },
+    );
     for (row, mut text) in &mut rows {
         if row.tower == tower {
             text.set_if_neq(Text::new(lines[row.line].clone()));

@@ -144,11 +144,6 @@ impl TowerRecords {
         self.0.get(tower)
     }
 
-    /// Every record, in no particular order.
-    pub fn iter(&self) -> impl Iterator<Item = &TowerRecord> {
-        self.0.values()
-    }
-
     pub fn len(&self) -> usize {
         self.0.len()
     }

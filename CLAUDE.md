@@ -391,6 +391,12 @@ Gameplay facts follow "Events vs Messages" above:
     `TowerSales::sell`, the start and the end of a tower's record. A sale
     by right click (`sell_tower`) and one by the pile growing over the
     tower (`sell_towers_under_pile`) both write `TowerSold`.
+- `stats::towers::TowerRecords` is what each placed tower did in the run,
+  keyed by `TowerId`, and it outlives the tower. `count_tower_records`
+  reads the records into it. No record carries an upgrade's or a repair's
+  cost, or an aura's slow time: `apply_track_upgrade`, `apply_repair` and
+  `slow_aura` add those where they happen. The tower panel shows it
+  (`stats::panel`).
 
 ## Diagnostics
 
