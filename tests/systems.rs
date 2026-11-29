@@ -6104,3 +6104,88 @@ fn regression_151_a_float_text_ends_with_the_run() {
 
     assert!(sell_texts(&mut app).is_empty(), "the text stayed");
 }
+
+/// [`raid_app`] in a Classic wave with `scrap` in the pile, whose last
+/// enemy ends the wave and, with the pile empty, the run.
+fn last_enemy_app(scrap: u32) -> App {
+    let mut app = raid_app();
+    app.insert_resource(PileScrap { amount: scrap });
+    app.insert_resource(WaveManager {
+        waves: generate_waves(),
+        ..test_wave_manager()
+    });
+    app.add_observer(on_wave_complete);
+    app.add_systems(
+        Update,
+        check_wave_complete.run_if(in_state(PlayPhase::Defending)),
+    );
+    app
+}
+
+/// Spawn a Shambler on `from`, as a wave does, walking to `to`.
+fn spawn_shambler(app: &mut App, from: UVec3, to: UVec3) -> Entity {
+    use bevy_td_sandbox::enemy::spawn::spawn_from_blueprint;
+
+    app.world_mut()
+        .run_system_once(
+            move |mut commands: Commands,
+                  registry: Res<EnemyRegistry>,
+                  grid: Single<Entity, With<OrdinalGrid>>| {
+                let shambler = registry.lookup("Shambler").unwrap();
+                let config = test_grid_config();
+                spawn_from_blueprint(&mut commands, shambler, from, to, *grid, &config, 1)
+            },
+        )
+        .unwrap()
+}
+
+/// The usual loss: the last thief escapes with the last scrap. The run
+/// ends during its death animation, which runs only in `Playing`, so the
+/// thief used to freeze there with its stolen-scrap decal, and show again
+/// in the next run.
+#[test]
+fn regression_151_the_last_thief_ends_with_the_run() {
+    let mut app = last_enemy_app(1);
+    // It steals at the end of its path, then flees back to the edge.
+    let thief = spawn_shambler(&mut app, cell(0, 8), cell(2, 8));
+    tick_until(&mut app, 1_000, "it steals the last scrap", |app| {
+        app.world().get::<StolenScrap>(thief).is_some()
+    });
+    assert_eq!(count_with::<ScrapCarrierDecal>(&mut app), 1);
+
+    tick_until(&mut app, 1_000, "it escapes and the run ends", |app| {
+        game_state(app) == GameState::GameOver
+    });
+
+    assert!(app.world().get_entity(thief).is_err(), "the thief stayed");
+    assert_eq!(
+        count_with::<ScrapCarrierDecal>(&mut app),
+        0,
+        "its decal stayed"
+    );
+    assert_eq!(
+        count_with::<HealthBar>(&mut app),
+        0,
+        "its health bar stayed"
+    );
+}
+
+/// The same for the last enemy killed with the pile empty.
+#[test]
+fn regression_151_the_last_dying_enemy_ends_with_the_run() {
+    let mut app = last_enemy_app(0);
+    let enemy = spawn_shambler(&mut app, cell(0, 8), cell(2, 8));
+    app.update();
+    app.world_mut().get_mut::<Health>(enemy).unwrap().current = 0.0;
+
+    tick_until(&mut app, 10, "it dies and the run ends", |app| {
+        game_state(app) == GameState::GameOver
+    });
+
+    assert!(app.world().get_entity(enemy).is_err(), "the enemy stayed");
+    assert_eq!(
+        count_with::<HealthBar>(&mut app),
+        0,
+        "its health bar stayed"
+    );
+}

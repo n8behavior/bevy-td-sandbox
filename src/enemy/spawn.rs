@@ -2,10 +2,10 @@
 //!
 //! `spawn_from_blueprint` inserts the bare scaffolding every enemy needs
 //! (the `Enemy` marker, `EnemyName`, transform, pathfinding agent
-//! components, spawn animation, jitter), then runs the blueprint's
-//! `spawn_fn` to insert all gameplay components, then inserts the
-//! blueprint's `Shape`, then triggers `EnemySpawned` so per-capability
-//! observers can apply wave scaling.
+//! components, spawn animation, jitter, `DespawnOnExit(GameState::Playing)`),
+//! then runs the blueprint's `spawn_fn` to insert all gameplay components,
+//! then inserts the blueprint's `Shape`, then triggers `EnemySpawned` so
+//! per-capability observers can apply wave scaling.
 //!
 //! No `Sprite`, `Health`, `MoveSpeed`, or `LootValue` are inserted by the
 //! shared helper — those are blueprint concerns. A "Ghost" enemy can omit
@@ -18,6 +18,7 @@ use rand::Rng;
 
 use crate::common::constants::GridConfig;
 use crate::grid::systems::grid_to_world_cfg;
+use crate::states::GameState;
 
 use super::components::{CellJitter, Enemy, EnemyBlueprint, EnemyName, SpawnAnimation};
 use super::events::EnemySpawned;
@@ -54,6 +55,9 @@ pub fn spawn_from_blueprint(
             AgentPos(spawn_pos),
             AgentOfGrid(grid_entity),
             Pathfind::new(goal_pos).mode(PathfindMode::AStar),
+            // The run can end while a dying or escaping enemy plays its
+            // death animation, which runs only in `Playing` (#151).
+            DespawnOnExit(GameState::Playing),
         ))
         .id();
 
