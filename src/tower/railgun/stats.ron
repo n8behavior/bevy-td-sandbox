@@ -3,7 +3,7 @@
 // Each tower reads these values when it is spawned: a change applies to
 // towers placed after it, not to those on the field.
 (
-    cost: 150, // scrap; tower HP is cost × 3
+    cost: 150, // scrap; tower HP is cost × hp_per_cost (src/tower/stats.ron)
     damage: 50.0, // hit points per shot
     range: 160.0, // world units (a tile is 20)
     cooldown: 5.0, // seconds between shots

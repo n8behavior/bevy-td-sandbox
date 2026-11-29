@@ -5,7 +5,7 @@
 // towers placed after it, not to those on the field. The pile's collector
 // range (PILE_COLLECTOR_RANGE) is 1.5 × this range; a test checks it.
 (
-    cost: 100, // scrap; tower HP is cost × 3
+    cost: 100, // scrap; tower HP is cost × hp_per_cost (src/tower/stats.ron)
     range: 90.0, // world units (a tile is 20)
     slow: (
         factor: 0.5, // enemy speed multiplier at the tower, rising to 1 at the edge

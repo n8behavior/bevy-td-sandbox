@@ -13,7 +13,9 @@ use crate::enemy::damage::EnemyDamageSystems;
 use crate::states::{GameState, PlayPhase};
 use crate::tower::components::*;
 use crate::tower::events::TowerFired;
-use crate::tower::tuning::{TowerStats, TowerStatsPlugin, require_cost};
+use crate::tower::tuning::{
+    TowerRules, TowerStats, TowerStatsPlugin, require_cost, require_multipliers,
+};
 use crate::tower::upgrade::{Magnet, Primary, UpgradeTrack};
 use crate::tuning::{Tuned, TuningData, embedded_tuning, require_positive};
 
@@ -35,6 +37,17 @@ pub struct ChainLightningStats {
     pub arc_range: f32,
     pub damage_falloff: f32,
     pub collect_range: f32,
+    pub primary: ChainLightningTables,
+}
+
+/// Chain Lightning's own tables for the [`Primary`] upgrade. The shared
+/// ones (damage, range, cooldown) are in `TowerRules::primary`.
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ChainLightningTables {
+    /// `ChainLightning::arc_range` at each tier, times `arc_range`, from
+    /// tier 0.
+    pub arc_range: Vec<f32>,
 }
 
 impl TuningData for ChainLightningStats {
@@ -43,7 +56,8 @@ impl TuningData for ChainLightningStats {
         require_positive("range", self.range)?;
         require_positive("cooldown", self.cooldown)?;
         require_positive("arc_range", self.arc_range)?;
-        require_positive("collect_range", self.collect_range)
+        require_positive("collect_range", self.collect_range)?;
+        require_multipliers::<Primary>("primary.arc_range", &self.primary.arc_range)
     }
 }
 
@@ -130,6 +144,8 @@ fn register(mut registry: ResMut<TowerRegistry>, stats: Res<Tuned<ChainLightning
             // `stats.ron` shows on the next spawn.
             cmds.queue(|mut entity: EntityWorldMut| {
                 let stats = entity.resource::<Tuned<ChainLightningStats>>().0.clone();
+                let health =
+                    TowerHealth::for_cost(stats.cost, &entity.resource::<Tuned<TowerRules>>().0);
                 entity.insert((
                     ChainLightning {
                         damage: Damage(stats.damage),
@@ -150,7 +166,7 @@ fn register(mut registry: ResMut<TowerRegistry>, stats: Res<Tuned<ChainLightning
                         color: MAGNET_AURA_COLOR,
                     },
                     BaseCost(stats.cost),
-                    TowerHealth::for_cost(stats.cost),
+                    health,
                 ));
             });
         },
@@ -170,6 +186,15 @@ mod tests {
     #[test]
     fn stats_file_parses_and_validates() {
         file_stats();
+    }
+
+    #[test]
+    fn bad_arc_range_table_is_named() {
+        let mut stats = file_stats();
+        stats.primary.arc_range[0] = 1.333;
+        let err = stats.validate().unwrap_err();
+        assert!(err.contains("`primary.arc_range`"), "{err}");
+        assert!(err.contains("start with 1.0"), "{err}");
     }
 
     #[test]

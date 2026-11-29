@@ -2,13 +2,15 @@
 
 use bevy::prelude::*;
 
-use super::components::{Mortar, RELOAD_MULT, ReloadKind, ReloadSecs, Reloading};
+use super::MortarStats;
+use super::components::{Mortar, ReloadKind, ReloadSecs, Reloading};
 use crate::records::DamageSource;
 use crate::tower::components::{AoEOnHit, ProjectileVisuals, TowerId, Turret, TurretPhase};
 use crate::tower::events::TowerWantsToFire;
 use crate::tower::upgrade::{
     PanelSection, PanelSections, UpgradeApplied, UpgradeKind, UpgradeTrack,
 };
+use crate::tuning::Tuned;
 
 /// Color used by the Mortar's reload-button text in the upgrade panel when
 /// it's affordable. Mirrors the `LABEL_COLOR` used by other panel buttons
@@ -82,16 +84,18 @@ pub fn mortar_fire_observer(
 }
 
 /// Per-track scaler: reacts to `UpgradeApplied<ReloadKind>` and shrinks
-/// `ReloadSecs` via the `RELOAD_MULT` ratio.
+/// `ReloadSecs` via the ratio of the `reload_upgrade.reload` table.
 pub fn scale_reload_on_track(
     mut events: MessageReader<UpgradeApplied<ReloadKind>>,
     mut towers: Query<&mut ReloadSecs>,
+    stats: Res<Tuned<MortarStats>>,
 ) {
+    let mults = &stats.0.reload_upgrade.reload;
     for ev in events.read() {
         let Ok(mut reload) = towers.get_mut(ev.tower) else {
             continue;
         };
-        let ratio = RELOAD_MULT[ev.new_tier as usize] / RELOAD_MULT[ev.old_tier as usize];
+        let ratio = mults[ev.new_tier as usize] / mults[ev.old_tier as usize];
         reload.0 *= ratio;
     }
 }
@@ -124,7 +128,7 @@ fn render_mortar_section(world: &mut World, panel: Entity, tower: Entity, spenda
     };
 
     let (text, color) = if track_tier < ReloadKind::MAX_TIER {
-        let cost = ReloadKind::cost(track_tier, 0);
+        let cost = ReloadKind::cost(&world.resource::<Tuned<MortarStats>>().0, track_tier, 0);
         let color = if spendable >= cost {
             RELOAD_LABEL_COLOR
         } else {
@@ -194,6 +198,9 @@ mod tests {
     fn reload_scaling_applies_tier_ratio() {
         let mut app = App::new();
         app.add_message::<UpgradeApplied<ReloadKind>>();
+        app.insert_resource(Tuned(
+            crate::tuning::parse::<MortarStats>(include_bytes!("stats.ron")).unwrap(),
+        ));
         app.add_systems(Update, scale_reload_on_track);
 
         let entity = app.world_mut().spawn(ReloadSecs(4.0)).id();
@@ -202,7 +209,7 @@ mod tests {
         app.update();
 
         let r = app.world().get::<ReloadSecs>(entity).unwrap();
-        // 4.0 * (0.75 / 1.0) = 3.0
+        // reload_upgrade.reload: 4.0 * (0.75 / 1.0) = 3.0
         assert!(
             (r.0 - 3.0).abs() < 1e-4,
             "expected reload scaled to 3.0, got {}",

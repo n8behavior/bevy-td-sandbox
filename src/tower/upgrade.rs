@@ -14,30 +14,21 @@ use crate::pile::resources::PileScrap;
 use crate::pile::spending::Spending;
 use crate::shader::{CircleMaterial, CircleMesh};
 use crate::stats::resources::RunStats;
+use crate::tuning::{Tuned, TuningData};
 use crate::ui::tower_menu::UNAFFORDABLE_COLOR;
-
-use crate::common::constants::{REPAIR_COST_FRAC, REPAIR_RUBBLE_COST_FRAC, TOWER_HP_TIER_MULT};
 
 use super::chain_lightning::components::ChainLightning;
 use super::components::*;
 use super::events::TowerRepaired;
-use super::placement::{SELL_REFUND_PERCENT, SelectedTower, SellText};
+use super::placement::{SelectedTower, SellText};
 use super::targeting::TargetingButton;
+use super::tuning::TowerRules;
 
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
 
-pub(crate) const DAMAGE_MULT: [f32; 3] = [1.0, 1.4, 2.0];
-pub(crate) const RANGE_MULT: [f32; 3] = [1.0, 1.1, 1.2];
-pub(crate) const COOLDOWN_MULT: [f32; 3] = [1.0, 0.85, 0.7];
-pub(crate) const AOE_RADIUS_MULT: [f32; 3] = [1.0, 1.15, 1.3];
-pub(crate) const SLOW_MULT: [f32; 3] = [1.0, 0.85, 0.7];
-pub(crate) const ARC_RANGE_MULT: [f32; 3] = [1.0, 1.333, 1.667];
-
 const TIER_COLOR_BOOST: [f32; 3] = [0.0, 0.15, 0.3];
-
-const MAGNET_RANGE_MULT: [f32; 4] = [1.0, 1.5, 2.0, 2.5];
 
 const LABEL_COLOR: Color = Color::srgb(0.95, 0.85, 0.5);
 const HINT_COLOR: Color = Color::srgb(0.7, 0.65, 0.5);
@@ -60,18 +51,24 @@ const STAT_COLOR: Color = Color::srgb(0.6, 0.6, 0.55);
 pub trait UpgradeKind: Send + Sync + 'static {
     /// Hotkey that gates `apply_track_upgrade::<Self>`.
     const KEY: KeyCode;
-    /// Highest tier value the track can reach (inclusive).
+    /// Highest tier value the track can reach (inclusive). The tables of
+    /// the track in `Self::Tuning` are validated against it.
     const MAX_TIER: u8;
     /// Human-readable label used by the floating-text feedback.
     const LABEL: &'static str;
     /// Color of the floating-text feedback shown on upgrade.
     const FLOAT_COLOR: Color;
 
-    /// Scrap cost for upgrading FROM `current_tier` to `current_tier + 1`.
-    /// Receives the tower's base cost for kinds whose cost scales with the
-    /// tower's original price (e.g. the primary tier). Fixed-cost kinds
-    /// (e.g. Magnet) ignore `base_cost`.
-    fn cost(current_tier: u8, base_cost: u32) -> u32;
+    /// The tuning file that holds the track's tables. A caller reads them
+    /// from `Tuned<Self::Tuning>` when it needs a cost, so a reload of the
+    /// file applies from the next upgrade.
+    type Tuning: TuningData;
+
+    /// Scrap cost for upgrading FROM `current_tier` to `current_tier + 1`,
+    /// from the cost table in `tuning`. Receives the tower's base cost for
+    /// kinds whose cost scales with the tower's original price (e.g. the
+    /// primary tier). Fixed-cost kinds (e.g. Magnet) ignore `base_cost`.
+    fn cost(tuning: &Self::Tuning, current_tier: u8, base_cost: u32) -> u32;
 
     /// Floating-text label shown after an upgrade is applied. The default
     /// renders `"{LABEL} {new_tier}"`. Kinds that prefer a 1-indexed display
@@ -151,6 +148,7 @@ pub fn apply_track_upgrade<K: UpgradeKind>(
     spending: Spending,
     mut run_stats: Option<ResMut<RunStats>>,
     mut writer: MessageWriter<UpgradeApplied<K>>,
+    tuning: Res<Tuned<K::Tuning>>,
 ) {
     if !keyboard.just_pressed(K::KEY) {
         return;
@@ -170,7 +168,7 @@ pub fn apply_track_upgrade<K: UpgradeKind>(
         return;
     }
 
-    let ucost = K::cost(track.tier, base_cost.0);
+    let ucost = K::cost(&tuning.0, track.tier, base_cost.0);
     if !spending.can_afford(&pile_scrap, ucost) {
         return;
     }
@@ -253,7 +251,8 @@ impl PanelSections {
 /// The primary combat-tier upgrade dimension (key U). Cost scales with the
 /// tower's base cost via a per-tier multiplier table. Damage, range,
 /// cooldown, AOE, slow factor, and HP all scale via per-capability scalers
-/// listening on `UpgradeApplied<Primary>`.
+/// listening on `UpgradeApplied<Primary>`. Its tables are
+/// `TowerRules::primary`.
 #[derive(Debug)]
 pub struct Primary;
 
@@ -263,9 +262,10 @@ impl UpgradeKind for Primary {
     const LABEL: &'static str = "Tier";
     const FLOAT_COLOR: Color = Color::srgb(0.9, 0.8, 0.2);
 
-    fn cost(current_tier: u8, base_cost: u32) -> u32 {
-        const PRIMARY_UPGRADE_COST_MULT: [f32; 2] = [1.0, 1.5];
-        (base_cost as f32 * PRIMARY_UPGRADE_COST_MULT[current_tier as usize]) as u32
+    type Tuning = TowerRules;
+
+    fn cost(rules: &TowerRules, current_tier: u8, base_cost: u32) -> u32 {
+        (base_cost as f32 * rules.primary.cost_mult[current_tier as usize]) as u32
     }
 
     fn float_text(new_tier: u8) -> String {
@@ -276,7 +276,8 @@ impl UpgradeKind for Primary {
 }
 
 /// The scrap-collector upgrade dimension. Towers with `UpgradeTrack<Magnet>`
-/// can spend scrap (M key) to expand their collection radius.
+/// can spend scrap (M key) to expand their collection radius. Its tables
+/// are `TowerRules::magnet`.
 #[derive(Debug)]
 pub struct Magnet;
 
@@ -286,9 +287,10 @@ impl UpgradeKind for Magnet {
     const LABEL: &'static str = "Magnet";
     const FLOAT_COLOR: Color = Color::srgb(0.4, 0.7, 1.0);
 
-    fn cost(current_tier: u8, _base_cost: u32) -> u32 {
-        const MAGNET_UPGRADE_COSTS: [u32; 3] = [25, 50, 75];
-        MAGNET_UPGRADE_COSTS[current_tier as usize]
+    type Tuning = TowerRules;
+
+    fn cost(rules: &TowerRules, current_tier: u8, _base_cost: u32) -> u32 {
+        rules.magnet.costs[current_tier as usize]
     }
 }
 
@@ -303,14 +305,13 @@ pub fn scale_magnet_on_track(
         Option<&CollectionAuraRingConfig>,
     )>,
     magnet_auras: Query<Entity, With<MagnetAura>>,
+    rules: Res<Tuned<TowerRules>>,
 ) {
     for ev in events.read() {
         let Ok((mut collector, children, magnet_aura)) = towers.get_mut(ev.tower) else {
             continue;
         };
-        let ratio =
-            MAGNET_RANGE_MULT[ev.new_tier as usize] / MAGNET_RANGE_MULT[ev.old_tier as usize];
-        collector.range *= ratio;
+        collector.range *= tier_ratio(&rules.0.magnet.range, ev.old_tier, ev.new_tier);
 
         for child in children.iter() {
             if magnet_auras.contains(child) {
@@ -397,17 +398,18 @@ fn darken(color: Color, amount: f32) -> Color {
     )
 }
 
-/// Scrap refund when selling a tower (60% of total investment).
-pub(crate) fn sell_refund(total_cost: u32) -> u32 {
-    total_cost * SELL_REFUND_PERCENT / 100
+/// Scrap refund when selling a tower: `sell_refund_percent` of its total
+/// investment.
+pub(crate) fn sell_refund(rules: &TowerRules, total_cost: u32) -> u32 {
+    total_cost * rules.sell_refund_percent / 100
 }
 
 /// Scrap cost to fully repair a tower. Rubble towers cost more.
-pub(crate) fn repair_cost(base_cost: u32, is_rubble: bool) -> u32 {
+pub(crate) fn repair_cost(rules: &TowerRules, base_cost: u32, is_rubble: bool) -> u32 {
     let frac = if is_rubble {
-        REPAIR_RUBBLE_COST_FRAC
+        rules.repair_rubble_cost_frac
     } else {
-        REPAIR_COST_FRAC
+        rules.repair_cost_frac
     };
     (base_cost as f32 * frac) as u32
 }
@@ -429,15 +431,17 @@ fn tier_ratio(mults: &[f32], old_tier: u8, new_tier: u8) -> f32 {
 pub fn scale_turret_on_tier(
     mut events: MessageReader<UpgradeApplied<Primary>>,
     mut towers: Query<&mut Turret>,
+    rules: Res<Tuned<TowerRules>>,
 ) {
+    let primary = &rules.0.primary;
     for ev in events.read() {
         let Ok(mut turret) = towers.get_mut(ev.tower) else {
             continue;
         };
-        turret.damage.0 *= tier_ratio(&DAMAGE_MULT, ev.old_tier, ev.new_tier);
-        turret.range.0 *= tier_ratio(&RANGE_MULT, ev.old_tier, ev.new_tier);
+        turret.damage.0 *= tier_ratio(&primary.damage, ev.old_tier, ev.new_tier);
+        turret.range.0 *= tier_ratio(&primary.range, ev.old_tier, ev.new_tier);
         let cur_secs = turret.cooldown.0.duration().as_secs_f32();
-        let new_secs = cur_secs * tier_ratio(&COOLDOWN_MULT, ev.old_tier, ev.new_tier);
+        let new_secs = cur_secs * tier_ratio(&primary.cooldown, ev.old_tier, ev.new_tier);
         turret
             .cooldown
             .0
@@ -449,13 +453,15 @@ pub fn scale_turret_on_tier(
 pub fn scale_aoe_on_tier(
     mut events: MessageReader<UpgradeApplied<Primary>>,
     mut towers: Query<&mut AoEOnHit>,
+    rules: Res<Tuned<TowerRules>>,
 ) {
+    let primary = &rules.0.primary;
     for ev in events.read() {
         let Ok(mut aoe) = towers.get_mut(ev.tower) else {
             continue;
         };
-        aoe.radius *= tier_ratio(&AOE_RADIUS_MULT, ev.old_tier, ev.new_tier);
-        aoe.damage *= tier_ratio(&DAMAGE_MULT, ev.old_tier, ev.new_tier);
+        aoe.radius *= tier_ratio(&primary.aoe_radius, ev.old_tier, ev.new_tier);
+        aoe.damage *= tier_ratio(&primary.damage, ev.old_tier, ev.new_tier);
     }
 }
 
@@ -463,13 +469,15 @@ pub fn scale_aoe_on_tier(
 pub fn scale_slow_on_tier(
     mut events: MessageReader<UpgradeApplied<Primary>>,
     mut towers: Query<&mut SlowOnHit>,
+    rules: Res<Tuned<TowerRules>>,
 ) {
+    let primary = &rules.0.primary;
     for ev in events.read() {
         let Ok(mut slow) = towers.get_mut(ev.tower) else {
             continue;
         };
-        slow.range.0 *= tier_ratio(&RANGE_MULT, ev.old_tier, ev.new_tier);
-        slow.factor *= tier_ratio(&SLOW_MULT, ev.old_tier, ev.new_tier);
+        slow.range.0 *= tier_ratio(&primary.range, ev.old_tier, ev.new_tier);
+        slow.factor *= tier_ratio(&primary.slow, ev.old_tier, ev.new_tier);
     }
 }
 
@@ -478,13 +486,15 @@ pub fn scale_slow_on_tier(
 pub fn scale_health_on_tier(
     mut events: MessageReader<UpgradeApplied<Primary>>,
     mut towers: Query<&mut TowerHealth>,
+    rules: Res<Tuned<TowerRules>>,
 ) {
+    let primary = &rules.0.primary;
     for ev in events.read() {
         let Ok(mut health) = towers.get_mut(ev.tower) else {
             continue;
         };
         let frac = health.fraction();
-        health.max *= tier_ratio(&TOWER_HP_TIER_MULT, ev.old_tier, ev.new_tier);
+        health.max *= tier_ratio(&primary.hp, ev.old_tier, ev.new_tier);
         health.current = health.max * frac;
     }
 }
@@ -563,6 +573,7 @@ pub fn scale_primary_visuals_on_upgrade(
     )>,
     range_rings: Query<Entity, With<RangeRing>>,
     aura_visuals: Query<Entity, With<AuraVisual>>,
+    rules: Res<Tuned<TowerRules>>,
 ) {
     for ev in events.read() {
         let Ok((tower_color, children, mut sprite, range_ring, aura_ring)) =
@@ -578,7 +589,7 @@ pub fn scale_primary_visuals_on_upgrade(
             }
         }
 
-        let range_ratio = tier_ratio(&RANGE_MULT, ev.old_tier, ev.new_tier);
+        let range_ratio = tier_ratio(&rules.0.primary.range, ev.old_tier, ev.new_tier);
         let mut ecmds = commands.entity(ev.tower);
         if let Some(rr) = range_ring {
             ecmds.remove::<RangeRingConfig>();
@@ -650,6 +661,7 @@ pub fn apply_repair(
     mut pile_scrap: ResMut<PileScrap>,
     spending: Spending,
     mut run_stats: Option<ResMut<RunStats>>,
+    rules: Res<Tuned<TowerRules>>,
 ) {
     if !keyboard.just_pressed(KeyCode::KeyR) {
         return;
@@ -679,7 +691,7 @@ pub fn apply_repair(
     }
 
     let is_rubble = *tower_state == TowerState::Rubble;
-    let repair_cost = repair_cost(base_cost.0, is_rubble);
+    let repair_cost = repair_cost(&rules.0, base_cost.0, is_rubble);
 
     if !spending.can_afford(&pile_scrap, repair_cost) {
         return;
@@ -809,10 +821,11 @@ fn hp_color(state: &TowerState, health: &TowerHealth) -> Color {
 }
 
 /// Reactively repopulate `PanelStats.common` and `PanelStats.next_tier` for any
-/// tower whose stats changed. Tower-type-agnostic: handles HP, DMG, RNG, FIRE
-/// RATE (turret), AOE, SLOW, COLLECT — everything driven by shared components.
-/// Per-tower extras (e.g. Chain Lightning's ARC) are written by per-tower
-/// systems into `PanelStats.extra`.
+/// tower whose stats changed, and for every tower when `TowerRules`
+/// reloads: the next-tier preview reads its tables. Tower-type-agnostic:
+/// handles HP, DMG, RNG, FIRE RATE (turret), AOE, SLOW, COLLECT — everything
+/// driven by shared components. Per-tower extras (e.g. Chain Lightning's ARC)
+/// are written by per-tower systems into `PanelStats.extra`.
 ///
 /// DMG and RNG are sourced from whichever capability owns them: `Turret` for
 /// projectile turrets, `ChainLightning` for chain towers, or `SlowOnHit` for
@@ -821,6 +834,7 @@ fn hp_color(state: &TowerState, health: &TowerHealth) -> Color {
 pub fn rebuild_common_stats(
     mut towers: Query<
         (
+            Entity,
             &mut PanelStats,
             &UpgradeTrack<Primary>,
             Option<&Turret>,
@@ -831,6 +845,10 @@ pub fn rebuild_common_stats(
             Option<&ScrapCollector>,
             &TowerState,
         ),
+        With<Tower>,
+    >,
+    changed: Query<
+        (),
         (
             With<Tower>,
             Or<(
@@ -841,12 +859,17 @@ pub fn rebuild_common_stats(
                 Changed<AoEOnHit>,
                 Changed<SlowOnHit>,
                 Changed<ScrapCollector>,
-                Added<PanelStats>,
             )>,
         ),
     >,
+    rules: Res<Tuned<TowerRules>>,
 ) {
-    for (mut panel, tier, turret, chain, aoe, slow, health, collector, tower_state) in &mut towers {
+    for (entity, mut panel, tier, turret, chain, aoe, slow, health, collector, tower_state) in
+        &mut towers
+    {
+        if !rules.is_changed() && !panel.is_added() && !changed.contains(entity) {
+            continue;
+        }
         panel.common.clear();
         panel.next_tier_common.clear();
 
@@ -936,9 +959,10 @@ pub fn rebuild_common_stats(
         if tier.tier < Primary::MAX_TIER {
             let cur = tier.tier;
             let next = cur + 1;
-            let dmg_ratio = tier_ratio(&DAMAGE_MULT, cur, next);
-            let rng_ratio = tier_ratio(&RANGE_MULT, cur, next);
-            let aoe_ratio = tier_ratio(&AOE_RADIUS_MULT, cur, next);
+            let primary = &rules.0.primary;
+            let dmg_ratio = tier_ratio(&primary.damage, cur, next);
+            let rng_ratio = tier_ratio(&primary.range, cur, next);
+            let aoe_ratio = tier_ratio(&primary.aoe_radius, cur, next);
 
             // Only preview DMG for towers that actually deal damage. Compute
             // the next-tier value as a ratio of the current capability value.
@@ -1126,7 +1150,8 @@ fn render_magnet_section(world: &mut World, panel: Entity, tower: Entity, spenda
 
     let line = if let Some(tier) = track_tier {
         if tier < Magnet::MAX_TIER {
-            let mcost = Magnet::cost(tier, base_cost);
+            let rules = &world.resource::<Tuned<TowerRules>>().0;
+            let mcost = Magnet::cost(rules, tier, base_cost);
             let mcost_color = if spendable >= mcost {
                 LABEL_COLOR
             } else {
@@ -1165,7 +1190,11 @@ fn render_repair_section(world: &mut World, panel: Entity, tower: Entity, spenda
     };
 
     let is_rubble = tower_state == TowerState::Rubble;
-    let rcost = repair_cost(base_cost, is_rubble);
+    let rcost = repair_cost(
+        &world.resource::<Tuned<TowerRules>>().0,
+        base_cost,
+        is_rubble,
+    );
     let repair_color = if spendable >= rcost {
         LABEL_COLOR
     } else {
@@ -1186,7 +1215,7 @@ fn render_sell_section(world: &mut World, panel: Entity, tower: Entity, _spendab
     let Some(cost) = world.entity(tower).get::<TowerCost>().map(|c| c.0) else {
         return;
     };
-    let refund = sell_refund(cost);
+    let refund = sell_refund(&world.resource::<Tuned<TowerRules>>().0, cost);
     spawn_text_line_world(
         world,
         panel,
@@ -1220,6 +1249,11 @@ pub fn register_default_panel_sections(mut sections: ResMut<PanelSections>) {
 
 /// Rebuild the upgrade panel contents when the inspected tower changes.
 ///
+/// A reload rebuilds it too, since its costs come from tuning files: of
+/// `TowerRules`, or of a tower file, such as the Mortar's reload costs.
+/// `TowerStatsPlugin` sets the blueprint's cost on each reload of a tower
+/// file, so `TowerRegistry` changes.
+///
 /// Renders the shared header + `PanelStats` (common + extra stat lines) plus
 /// the hardcoded primary-tier upgrade button. All other interactive controls
 /// are contributed via `PanelSections`; sections render at sync time with
@@ -1242,6 +1276,8 @@ pub fn update_upgrade_panel(
     mut panel_query: Query<(Entity, &mut Visibility), With<UpgradePanel>>,
     pile_scrap: Res<PileScrap>,
     spending: Spending,
+    rules: Res<Tuned<TowerRules>>,
+    registry: Res<TowerRegistry>,
 ) {
     let Ok((panel_entity, mut vis)) = panel_query.single_mut() else {
         return;
@@ -1253,6 +1289,8 @@ pub fn update_upgrade_panel(
         && !inspected.is_changed()
         && !pile_scrap.is_changed()
         && !spending.is_changed()
+        && !rules.is_changed()
+        && !registry.is_changed()
     {
         return;
     }
@@ -1325,7 +1363,7 @@ pub fn update_upgrade_panel(
                 );
             }
 
-            let ucost = Primary::cost(tier.tier, base_cost.0);
+            let ucost = Primary::cost(&rules.0, tier.tier, base_cost.0);
             let cost_color = if spendable >= ucost {
                 LABEL_COLOR
             } else {
@@ -1352,19 +1390,20 @@ pub fn update_upgrade_panel(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_helpers::{insert_tower_rules, tower_rules};
 
     // -- Primary::cost --
 
     #[test]
     fn primary_cost_tier_0() {
-        // Tier 0→1: base_cost * 1.0
-        assert_eq!(Primary::cost(0, 100), 100);
+        // Tier 0→1: base_cost * cost_mult[0] (1.0)
+        assert_eq!(Primary::cost(&tower_rules(), 0, 100), 100);
     }
 
     #[test]
     fn primary_cost_tier_1() {
-        // Tier 1→2: base_cost * 1.5
-        assert_eq!(Primary::cost(1, 100), 150);
+        // Tier 1→2: base_cost * cost_mult[1] (1.5)
+        assert_eq!(Primary::cost(&tower_rules(), 1, 100), 150);
     }
 
     // -- per-capability scalers (UpgradeApplied<Primary>) --
@@ -1372,6 +1411,7 @@ mod tests {
     fn scaler_test_app() -> App {
         let mut app = App::new();
         app.add_message::<UpgradeApplied<Primary>>();
+        insert_tower_rules(&mut app);
         app
     }
 
@@ -1456,31 +1496,82 @@ mod tests {
         assert!((h.fraction() - 0.5).abs() < 1e-4);
     }
 
+    // -- rebuild_common_stats --
+
+    /// The value of the next-tier preview line `label` of `tower`.
+    fn next_tier(app: &App, tower: Entity, label: &str) -> String {
+        let panel = app.world().get::<PanelStats>(tower).unwrap();
+        let line = panel.next_tier_common.iter().find(|l| l.label == label);
+        line.unwrap_or_else(|| panic!("no {label} preview"))
+            .value
+            .clone()
+    }
+
+    /// A reload of `TowerRules` rebuilds the next-tier preview of a tower
+    /// whose components did not change, and no other update does.
+    #[test]
+    fn reloaded_rules_rebuild_the_next_tier_preview() {
+        let mut app = App::new();
+        insert_tower_rules(&mut app);
+        app.add_systems(Update, rebuild_common_stats);
+        let tower = app
+            .world_mut()
+            .spawn((
+                Tower,
+                TowerState::Active,
+                UpgradeTrack::<Primary>::default(),
+                Turret::new(Damage(10.0), Range(100.0), 1.0, 0.1),
+                PanelStats::default(),
+            ))
+            .id();
+        app.update();
+        assert_eq!(next_tier(&app, tower, "DMG"), "14", "10 × 1.4 / 1.0");
+
+        app.world_mut()
+            .get_mut::<PanelStats>(tower)
+            .unwrap()
+            .next_tier_common = Vec::new();
+        app.update();
+        assert!(
+            app.world()
+                .get::<PanelStats>(tower)
+                .unwrap()
+                .next_tier_common
+                .is_empty(),
+            "nothing changed, so nothing is rebuilt"
+        );
+
+        let mut rules = app.world_mut().resource_mut::<Tuned<TowerRules>>();
+        rules.0.primary.damage = vec![1.0, 1.5, 2.0];
+        app.update();
+        assert_eq!(next_tier(&app, tower, "DMG"), "15", "10 × 1.5 / 1.0");
+    }
+
     // -- sell_refund --
 
     #[test]
     fn sell_refund_sixty_percent() {
-        assert_eq!(sell_refund(100), 60);
-        assert_eq!(sell_refund(150), 90);
+        assert_eq!(sell_refund(&tower_rules(), 100), 60);
+        assert_eq!(sell_refund(&tower_rules(), 150), 90);
     }
 
     #[test]
     fn sell_refund_zero_cost() {
-        assert_eq!(sell_refund(0), 0);
+        assert_eq!(sell_refund(&tower_rules(), 0), 0);
     }
 
     // -- repair_cost --
 
     #[test]
     fn repair_cost_damaged() {
-        // REPAIR_COST_FRAC = 0.3
-        assert_eq!(repair_cost(100, false), 30);
+        // repair_cost_frac: 0.3
+        assert_eq!(repair_cost(&tower_rules(), 100, false), 30);
     }
 
     #[test]
     fn repair_cost_rubble() {
-        // REPAIR_RUBBLE_COST_FRAC = 0.5
-        assert_eq!(repair_cost(100, true), 50);
+        // repair_rubble_cost_frac: 0.5
+        assert_eq!(repair_cost(&tower_rules(), 100, true), 50);
     }
 
     // -- tier_color --

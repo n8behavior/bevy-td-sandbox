@@ -1,0 +1,30 @@
+// The rules of every tower: the upgrade tables, HP, repair and sale.
+//
+// A multiplier table has one entry per tier, from tier 0, which is 1.0. A
+// cost table has one entry per upgrade: the first is from tier 0 to 1.
+//
+// Upgrades, repairs, sales and the upgrade panel read the tables when they
+// happen, so a change applies from the next one, on every tower. An
+// upgrade scales a tower's live values by new[t+1] / new[t]: a tower
+// placed before the change ends between the old curve and the new one,
+// so place a new tower to judge a curve. `hp_per_cost` is read when a
+// tower is spawned: a change applies to towers placed after it.
+(
+    primary: ( // the tier upgrade (U key), tiers 0 to 2
+        cost_mult: [1.0, 1.5], // cost of each upgrade, times the tower's base cost
+        damage: [1.0, 1.4, 2.0],
+        range: [1.0, 1.1, 1.2], // also the range of a slow aura
+        cooldown: [1.0, 0.85, 0.7], // seconds between shots: lower is faster
+        aoe_radius: [1.0, 1.15, 1.3],
+        slow: [1.0, 0.85, 0.7], // the slow factor: lower is a stronger slow
+        hp: [1.0, 1.4, 2.0], // max HP; an upgrade keeps the tower's HP fraction
+    ),
+    magnet: ( // the scrap pickup upgrade (M key), tiers 0 to 3
+        costs: [25, 50, 75], // scrap
+        range: [1.0, 1.5, 2.0, 2.5], // the reach of its scrap pickup
+    ),
+    hp_per_cost: 3.0, // a tower's HP is its cost times this
+    repair_cost_frac: 0.3, // repair of a damaged tower, times its base cost
+    repair_rubble_cost_frac: 0.5, // repair of a rubble tower, times its base cost
+    sell_refund_percent: 60, // of the scrap paid for the tower and its upgrades
+)

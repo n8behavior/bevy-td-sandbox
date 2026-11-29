@@ -11,7 +11,7 @@ use bevy_northstar::prelude::*;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
-use crate::common::constants::{CHUNK_SIZE, GridConfig, TOWER_HP_COST_MULT};
+use crate::common::constants::{CHUNK_SIZE, GridConfig};
 use crate::common::shapes::{Shape, ShapeImages, ShapesPlugin};
 use crate::enemy::boss::BossPlugin;
 use crate::enemy::brute::BrutePlugin;
@@ -33,7 +33,8 @@ use crate::tower::components::{
     TowerHealth, TowerId, TowerRegistry, TowerState, Turret,
 };
 use crate::tower::placement::{SelectedTower, handle_tower_selection, spawn_preview};
-use crate::tuning::{TuningData, TuningFile};
+use crate::tower::tuning::TowerRules;
+use crate::tuning::{Tuned, TuningData, TuningFile, parse};
 use crate::wave::resources::WaveManager;
 
 /// Minimal headless App for testing (time ticking, no window/renderer).
@@ -101,6 +102,19 @@ pub fn load_tuning<T: TuningData>(app: &mut App) {
             state => state.is_loaded(),
         }
     });
+}
+
+/// The rules of every tower from the shipped `src/tower/stats.ron`, which
+/// `TowerPlugin` loads.
+pub fn tower_rules() -> TowerRules {
+    parse(include_bytes!("tower/stats.ron")).expect("src/tower/stats.ron is valid")
+}
+
+/// Inserts `Tuned<TowerRules>` from the shipped file, for an app that runs
+/// tower systems (upgrades, repairs, sales, the upgrade panel) without
+/// `TowerPlugin`.
+pub fn insert_tower_rules(app: &mut App) {
+    app.insert_resource(Tuned(tower_rules()));
 }
 
 /// Headless app with the four enemy types and wave scaling, for spawn
@@ -290,7 +304,7 @@ pub fn assert_turret(
 pub fn assert_cost(app: &App, tower: Entity, cost: u32) {
     assert_eq!(component::<BaseCost>(app, tower).0, cost, "BaseCost");
     let health = component::<TowerHealth>(app, tower);
-    let max = cost as f32 * TOWER_HP_COST_MULT;
+    let max = cost as f32 * app.world().resource::<Tuned<TowerRules>>().0.hp_per_cost;
     assert_eq!((health.current, health.max), (max, max), "TowerHealth");
 }
 

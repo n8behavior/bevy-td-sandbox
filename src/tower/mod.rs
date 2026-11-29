@@ -4,7 +4,9 @@
 //! `Active` (operational on the grid), and `Rubble` (destroyed, repairable).
 //!
 //! Each tower type registers a `TowerBlueprint` via its plugin, and reads
-//! its numbers from the `stats.ron` in its module (`tuning`). Ring visuals
+//! its numbers from the `stats.ron` in its module (`tuning`). The rules of
+//! every tower (upgrade tables, HP, repair and sale) are in the `stats.ron`
+//! next to this file (`tuning::TowerRules`). Ring visuals
 //! (range, slow-aura, collection-aura) are spawned reactively when the
 //! corresponding config component (`RangeRingConfig`, `SlowAuraRingConfig`,
 //! `CollectionAuraRingConfig`) is added to an entity.
@@ -26,7 +28,7 @@ pub mod upgrade;
 
 use crate::shader::{CircleMaterial, CircleMesh};
 use crate::states::{GameState, PlayPhase};
-use crate::tuning::TuningReloadSystems;
+use crate::tuning::{TuningReloadSystems, embedded_tuning};
 use bevy::prelude::*;
 use bevy::sprite_render::MeshMaterial2d;
 
@@ -265,6 +267,7 @@ pub struct TowerPlugin;
 
 impl Plugin for TowerPlugin {
     fn build(&self, app: &mut App) {
+        embedded_tuning!(app, tuning::TowerRules, "stats.ron");
         app.init_resource::<placement::SelectedTower>()
             .init_resource::<TowerRegistry>()
             .init_resource::<TowerSerials>()

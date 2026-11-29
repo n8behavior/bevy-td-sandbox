@@ -8,7 +8,7 @@ use crate::common::constants::MAGNET_AURA_COLOR;
 use crate::common::shapes::Shape;
 use crate::tower::components::*;
 use crate::tower::events::TowerFired;
-use crate::tower::tuning::{AoeStats, TowerStats, TowerStatsPlugin, require_cost};
+use crate::tower::tuning::{AoeStats, TowerRules, TowerStats, TowerStatsPlugin, require_cost};
 use crate::tower::upgrade::{Magnet, Primary, UpgradeTrack};
 use crate::tuning::{Tuned, TuningData, embedded_tuning, require_positive};
 
@@ -111,6 +111,8 @@ fn register(mut registry: ResMut<TowerRegistry>, stats: Res<Tuned<ExplosiveStats
             // `stats.ron` shows on the next spawn.
             cmds.queue(|mut entity: EntityWorldMut| {
                 let stats = entity.resource::<Tuned<ExplosiveStats>>().0.clone();
+                let health =
+                    TowerHealth::for_cost(stats.cost, &entity.resource::<Tuned<TowerRules>>().0);
                 entity.insert((
                     Turret::new(
                         Damage(stats.damage),
@@ -144,7 +146,7 @@ fn register(mut registry: ResMut<TowerRegistry>, stats: Res<Tuned<ExplosiveStats
                         color: MAGNET_AURA_COLOR,
                     },
                     BaseCost(stats.cost),
-                    TowerHealth::for_cost(stats.cost),
+                    health,
                 ));
             });
         },

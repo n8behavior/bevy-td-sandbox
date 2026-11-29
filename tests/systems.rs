@@ -60,8 +60,8 @@ use bevy_td_sandbox::tower::chain_lightning::systems::chain_lightning_fire;
 use bevy_td_sandbox::tower::components::*;
 use bevy_td_sandbox::tower::events::TowerWantsToFire;
 use bevy_td_sandbox::tower::explosive::ExplosivePlugin;
-use bevy_td_sandbox::tower::mortar::MortarPlugin;
 use bevy_td_sandbox::tower::mortar::components::ReloadKind;
+use bevy_td_sandbox::tower::mortar::{MortarPlugin, MortarStats};
 use bevy_td_sandbox::tower::placement::{
     SelectedTower, SellText, confirm_tower_placement, handle_tower_selection, reset_tower_serials,
     sell_tower, sell_towers_under_pile, update_placing_tower,
@@ -72,7 +72,7 @@ use bevy_td_sandbox::tower::systems::{
     default_fire_observer, on_tower_becomes_rubble, scrap_magnet_collect, slow_aura,
     turret_state_machine,
 };
-use bevy_td_sandbox::tower::tuning::TowerStatsSystems;
+use bevy_td_sandbox::tower::tuning::{TowerRules, TowerStatsSystems};
 use bevy_td_sandbox::tower::upgrade::{
     InspectedTower, Magnet, PanelSections, Primary, UpgradeApplied, UpgradeKind, UpgradeTrack,
     apply_repair, apply_track_upgrade, register_default_panel_sections, setup_upgrade_panel,
@@ -450,6 +450,11 @@ fn magnet_file() -> ScrapMagnetStats {
     bevy_td_sandbox::tuning::parse(include_bytes!("../src/tower/scrap_magnet/stats.ron")).unwrap()
 }
 
+/// The Mortar's shipped `stats.ron`.
+fn mortar_file() -> MortarStats {
+    bevy_td_sandbox::tuning::parse(include_bytes!("../src/tower/mortar/stats.ron")).unwrap()
+}
+
 #[test]
 fn pile_collector_range_derives_from_magnet() {
     assert_eq!(
@@ -539,9 +544,10 @@ fn placing_a_tower_leaves_the_pile() {
 }
 
 /// Pays the `K` upgrade of an inspected tower, with the pile and the wallet
-/// at `RADIUS_1`.
-fn assert_upgrade_leaves_the_pile<K: UpgradeKind>() {
+/// at `RADIUS_1`, and `K`'s tables from `tuning`.
+fn assert_upgrade_leaves_the_pile<K: UpgradeKind>(tuning: K::Tuning) {
     let mut app = test_app();
+    app.insert_resource(Tuned(tuning.clone()));
     insert_pile(&mut app, RADIUS_1);
     grow_pile_at_any_time(&mut app);
     app.init_resource::<ButtonInput<KeyCode>>();
@@ -572,7 +578,7 @@ fn assert_upgrade_leaves_the_pile<K: UpgradeKind>() {
     );
     assert_eq!(
         wallet(&app),
-        RADIUS_1 - K::cost(0, 100),
+        RADIUS_1 - K::cost(&tuning, 0, 100),
         "the upgrade is paid"
     );
     assert_pile_unchanged(&app, RADIUS_1, &cells);
@@ -580,22 +586,23 @@ fn assert_upgrade_leaves_the_pile<K: UpgradeKind>() {
 
 #[test]
 fn primary_upgrade_leaves_the_pile() {
-    assert_upgrade_leaves_the_pile::<Primary>();
+    assert_upgrade_leaves_the_pile::<Primary>(tower_rules());
 }
 
 #[test]
 fn magnet_upgrade_leaves_the_pile() {
-    assert_upgrade_leaves_the_pile::<Magnet>();
+    assert_upgrade_leaves_the_pile::<Magnet>(tower_rules());
 }
 
 #[test]
 fn mortar_reload_upgrade_leaves_the_pile() {
-    assert_upgrade_leaves_the_pile::<ReloadKind>();
+    assert_upgrade_leaves_the_pile::<ReloadKind>(mortar_file());
 }
 
 #[test]
 fn repair_leaves_the_pile() {
     let mut app = test_app();
+    insert_tower_rules(&mut app);
     insert_pile(&mut app, RADIUS_1);
     grow_pile_at_any_time(&mut app);
     app.init_resource::<ButtonInput<KeyCode>>();
@@ -787,6 +794,7 @@ fn count_grid_changes(_changed: On<GridChanged>, mut changes: ResMut<GridChanges
 /// it grows over. Counts `GridChanged` in `GridChanges`.
 fn tower_sale_app(scrap: u32) -> App {
     let mut app = test_app();
+    insert_tower_rules(&mut app);
     insert_pile(&mut app, scrap);
     grow_pile_at_any_time(&mut app);
     app.init_resource::<InspectedTower>();
@@ -1001,6 +1009,7 @@ fn enemy_goal_is_never_an_impassable_pile_cell() {
     // The only edge cell is right of the pile.
     app.insert_resource(EdgeCells(vec![UVec3::new(config.width - 1, center.y, 0)]));
     app.init_resource::<InspectedTower>();
+    insert_tower_rules(&mut app);
     app.add_observer(sell_towers_under_pile);
     let next_to_pile = center.truncate().as_ivec2() + IVec2::X;
     spawn_blocking_tower(&mut app, next_to_pile, TowerState::Active, 50);
@@ -2793,6 +2802,144 @@ fn saved_scrap_gun_file_updates_the_palette_and_the_preview() {
     assert_eq!(component::<Turret>(&app, preview).damage.0, 99.0);
 }
 
+// ---------------------------------------------------------------------------
+// A reloaded table: the upgrade panel and the next upgrade
+// ---------------------------------------------------------------------------
+
+/// Scrap in the pile of `inspected_tower_app`.
+const INSPECT_SCRAP: u32 = 1000;
+
+/// A `tower_app` with `INSPECT_SCRAP` in the pile, that inspects a placed
+/// tower of the type `name`. It runs the upgrades and the upgrade panel
+/// after a reload is applied, in the same frame: the app has no
+/// `GameState`, so `TowerPlugin`'s own instances of them never run.
+fn inspected_tower_app(name: &'static str) -> (App, Entity) {
+    let mut app = tower_app();
+    insert_pile(&mut app, INSPECT_SCRAP);
+    app.insert_resource(GameMode::Classic);
+    app.init_resource::<ButtonInput<KeyCode>>();
+    app.add_systems(
+        Update,
+        (
+            apply_track_upgrade::<Primary>,
+            apply_track_upgrade::<Magnet>,
+            apply_track_upgrade::<ReloadKind>,
+            update_upgrade_panel,
+        )
+            .chain()
+            .after(TowerStatsSystems),
+    );
+    app.world_mut()
+        .run_system_once(setup_upgrade_panel)
+        .expect("panel setup runs");
+    let tower = spawn_tower(&mut app, name);
+    let cost = blueprint_cost(&app, name);
+    app.world_mut()
+        .entity_mut(tower)
+        .insert((TowerState::Active, TowerCost(cost)));
+    app.insert_resource(InspectedTower(Some(tower)));
+    app.update();
+    (app, tower)
+}
+
+/// The one text of the upgrade panel that starts with `prefix`.
+fn panel_line(app: &mut App, prefix: &str) -> String {
+    let world = app.world_mut();
+    let lines: Vec<String> = world
+        .query::<&Text>()
+        .iter(world)
+        .map(|text| text.0.clone())
+        .filter(|text| text.starts_with(prefix))
+        .collect();
+    assert_eq!(lines.len(), 1, "one line starts with {prefix:?}: {lines:?}");
+    lines[0].clone()
+}
+
+fn track_tier<K: UpgradeKind>(app: &App, tower: Entity) -> u8 {
+    component::<UpgradeTrack<K>>(app, tower).tier
+}
+
+/// What `just run` does when `src/tower/stats.ron` is saved with new
+/// `magnet.costs` while a tower is inspected: `embedded_watcher` puts the
+/// new file in the embedded registry, and the asset server reloads it. The
+/// panel shows the new cost at once, and the next magnet upgrade pays it.
+#[test]
+fn saved_tower_rules_update_the_panel_and_the_next_upgrade() {
+    let (mut app, tower) = inspected_tower_app("ScrapGun");
+    load_tuning::<TowerRules>(&mut app);
+    assert_eq!(panel_line(&mut app, "[M] Magnet"), "[M] Magnet: $25");
+
+    let shipped = include_str!("../src/tower/stats.ron");
+    let saved = shipped.replace("costs: [25, 50, 75]", "costs: [40, 55, 75]");
+    assert_ne!(saved, shipped, "the saved file has new magnet costs");
+    let path = app
+        .world()
+        .resource::<TuningFile<TowerRules>>()
+        .path
+        .clone();
+    app.world()
+        .resource::<EmbeddedAssetRegistry>()
+        .insert_asset(PathBuf::new(), path.path(), saved.into_bytes());
+    app.world().resource::<AssetServer>().reload(path);
+    update_until(&mut app, |world| {
+        world.resource::<Tuned<TowerRules>>().0.magnet.costs[0] == 40
+    });
+
+    assert_eq!(panel_line(&mut app, "[M] Magnet"), "[M] Magnet: $40");
+    press_key(&mut app, KeyCode::KeyM);
+    assert_eq!(track_tier::<Magnet>(&app, tower), 1);
+    assert_eq!(wallet(&app), INSPECT_SCRAP - 40, "the new cost is paid");
+    assert_eq!(panel_line(&mut app, "[M] Magnet"), "[M] Magnet: $55");
+}
+
+/// A reload of `primary.cost_mult` and `sell_refund_percent` applies to a
+/// tower placed before it: the panel shows the new upgrade cost and
+/// refund, and the next upgrade pays the new cost.
+#[test]
+fn reloaded_primary_costs_apply_to_a_placed_tower() {
+    let (mut app, tower) = inspected_tower_app("ScrapGun");
+    load_tuning::<TowerRules>(&mut app);
+    let base = component::<BaseCost>(&app, tower).0;
+    let mut rules = tower_rules();
+    rules.primary.cost_mult = vec![2.0, 3.0];
+    rules.sell_refund_percent = 50;
+    reload_tuning(&mut app, rules);
+
+    let cost = base * 2;
+    assert_eq!(
+        panel_line(&mut app, "[U] Upgrade"),
+        format!("[U] Upgrade: ${cost}")
+    );
+    assert_eq!(
+        panel_line(&mut app, "[RMB] Sell"),
+        format!("[RMB] Sell: +${}", base / 2)
+    );
+    press_key(&mut app, KeyCode::KeyU);
+    assert_eq!(track_tier::<Primary>(&app, tower), 1);
+    assert_eq!(wallet(&app), INSPECT_SCRAP - cost, "the new cost is paid");
+    assert_eq!(
+        panel_line(&mut app, "[U] Upgrade"),
+        format!("[U] Upgrade: ${}", base * 3)
+    );
+}
+
+/// A reload of the Mortar's `reload_upgrade.costs` shows in the panel of a
+/// Mortar placed before it, and the next reload upgrade pays it.
+#[test]
+fn reloaded_mortar_reload_costs_apply_to_a_placed_mortar() {
+    let (mut app, tower) = inspected_tower_app("Mortar");
+    load_tuning::<MortarStats>(&mut app);
+    assert_eq!(panel_line(&mut app, "[L] Reload"), "[L] Reload: $60");
+    let mut stats = mortar_file();
+    stats.reload_upgrade.costs = vec![80, 120];
+    reload_tuning(&mut app, stats);
+
+    assert_eq!(panel_line(&mut app, "[L] Reload"), "[L] Reload: $80");
+    press_key(&mut app, KeyCode::KeyL);
+    assert_eq!(track_tier::<ReloadKind>(&app, tower), 1);
+    assert_eq!(wallet(&app), INSPECT_SCRAP - 80, "the new cost is paid");
+}
+
 // ===========================================================================
 // Endless mode — game-over (three-fold gate) and spawn guards
 // ===========================================================================
@@ -3420,6 +3567,7 @@ const SHOP_REPAIR_COST: u32 = 30;
 /// inspects a damaged tier-1 tower, and its displays are up to date.
 fn shop_app(mode: GameMode, phase: PlayPhase, scrap: u32) -> App {
     let mut app = placement_app();
+    insert_tower_rules(&mut app);
     app.insert_resource(mode);
     app.add_message::<UpgradeApplied<Primary>>();
     app.init_resource::<ButtonInput<KeyCode>>();
@@ -3510,7 +3658,7 @@ impl Purchase {
     fn cost(self) -> u32 {
         match self {
             Self::Place => TEST_TOWER_COST,
-            Self::Upgrade => Primary::cost(0, SHOP_TOWER_BASE_COST),
+            Self::Upgrade => Primary::cost(&tower_rules(), 0, SHOP_TOWER_BASE_COST),
             Self::Repair => SHOP_REPAIR_COST,
         }
     }
@@ -4297,6 +4445,8 @@ fn assert_blast_scaled(name: &'static str, hp_fraction: f32, effectiveness: f32)
     app.init_resource::<PanelSections>();
     // The reload of a tower file reads the selection.
     app.init_resource::<SelectedTower>();
+    // A tower's HP comes from `hp_per_cost`.
+    insert_tower_rules(&mut app);
     app.add_plugins((ExplosivePlugin, MortarPlugin));
     app.add_observer(default_fire_observer);
     app.add_systems(Update, turret_state_machine);
@@ -4800,6 +4950,7 @@ fn brute_attacks_write_tower_damaged() {
 /// and a 2D camera at the origin to read the cursor through.
 fn sell_app() -> App {
     let mut app = placement_app();
+    insert_tower_rules(&mut app);
     app.init_resource::<InspectedTower>();
     app.insert_resource(make_test_stats());
     app.add_systems(Update, sell_tower.run_if(in_state(GameState::Playing)));

@@ -2,13 +2,18 @@
 // hop weaker than the last. No projectile, no aiming.
 //
 // Each tower reads these values when it is spawned: a change applies to
-// towers placed after it, not to those on the field.
+// towers placed after it, not to those on the field. The table of
+// `primary` is read at each tier upgrade and in the upgrade panel, so a
+// change applies from the next upgrade, on every Chain Lightning.
 (
-    cost: 125, // scrap; tower HP is cost × 3
+    cost: 125, // scrap; tower HP is cost × hp_per_cost (src/tower/stats.ron)
     damage: 20.0, // hit points to the first enemy
     range: 90.0, // world units (a tile is 20) to the first enemy
     cooldown: 2.0, // seconds between strikes
     arc_range: 60.0, // world units from one enemy to the next
     damage_falloff: 0.7, // damage multiplier per hop; the chain stops below 1 hit point
     collect_range: 30.0, // world units: reach of its scrap pickup
+    primary: ( // its own table for the tier upgrade (U key), tiers 0 to 2
+        arc_range: [1.0, 1.333, 1.667], // times `arc_range` at each tier, from tier 0 (1.0)
+    ),
 )

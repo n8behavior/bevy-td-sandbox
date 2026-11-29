@@ -98,20 +98,8 @@ pub const CLUSTER_GROWTH_DECAY: f32 = 0.3;
 // Tower health & degradation
 // ---------------------------------------------------------------------------
 
-/// Tower HP = base_cost × this multiplier.
-pub const TOWER_HP_COST_MULT: f32 = 3.0;
-
-/// HP tier multipliers (index = tier).
-pub const TOWER_HP_TIER_MULT: [f32; 3] = [1.0, 1.4, 2.0];
-
 /// Rubble tower sprite color (dark grey).
 pub const RUBBLE_TOWER_COLOR: Color = Color::srgb(0.3, 0.3, 0.3);
-
-/// Repair cost as fraction of base cost (damaged tower → full HP).
-pub const REPAIR_COST_FRAC: f32 = 0.3;
-
-/// Repair cost as fraction of base cost (rubble tower → full HP).
-pub const REPAIR_RUBBLE_COST_FRAC: f32 = 0.5;
 
 #[derive(Resource)]
 pub struct GridConfig {

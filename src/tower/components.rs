@@ -3,9 +3,10 @@ use std::fmt;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 
-use crate::common::constants::TOWER_HP_COST_MULT;
 use crate::common::shapes::Shape;
 use crate::projectile::components::AoEPayload;
+
+use super::tuning::TowerRules;
 
 // ---------------------------------------------------------------------------
 // Base tower marker
@@ -171,9 +172,9 @@ pub struct TowerHealth {
 }
 
 impl TowerHealth {
-    /// Full health for a tower that costs `cost`: `cost × TOWER_HP_COST_MULT`.
-    pub fn for_cost(cost: u32) -> Self {
-        let max = cost as f32 * TOWER_HP_COST_MULT;
+    /// Full health for a tower that costs `cost`: `cost × hp_per_cost`.
+    pub fn for_cost(cost: u32, rules: &TowerRules) -> Self {
+        let max = cost as f32 * rules.hp_per_cost;
         Self { current: max, max }
     }
 
