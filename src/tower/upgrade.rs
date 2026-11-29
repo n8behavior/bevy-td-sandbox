@@ -190,6 +190,7 @@ pub fn apply_track_upgrade<K: UpgradeKind>(
     cost.0 += ucost;
     if let Some(run_stats) = run_stats.as_mut() {
         run_stats.scrap_spent += ucost;
+        run_stats.upgrades += 1;
     }
     if let (Some(records), Some(id)) = (tower_records.as_mut(), id) {
         records.count_upgrade(id, ucost);
@@ -731,6 +732,7 @@ pub fn apply_repair(
     pile_scrap.amount -= repair_cost;
     if let Some(run_stats) = run_stats.as_mut() {
         run_stats.scrap_spent += repair_cost;
+        run_stats.repairs += 1;
     }
     if let (Some(records), Some(id)) = (tower_records.as_mut(), id) {
         records.count_repair(id, repair_cost);

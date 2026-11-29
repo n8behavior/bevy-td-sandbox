@@ -457,6 +457,7 @@ impl TowerSales<'_, '_> {
 
         if let Some(stats) = self.stats.as_mut() {
             stats.towers_sold += 1;
+            stats.scrap_refunded += refund;
         }
 
         let cell_uvec = UVec3::new(grid_pos.x as u32, grid_pos.y as u32, 0);

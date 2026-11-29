@@ -2,7 +2,10 @@ use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 
 /// Cumulative statistics for a single play session.
-#[derive(Resource)]
+///
+/// The record of a Classic wave (`super::waves::WaveRecord`) takes its
+/// scrap, upgrade and repair counts as the difference of two copies.
+#[derive(Resource, Clone, Debug, Default)]
 pub struct RunStats {
     /// `Time::elapsed_secs()` captured when the run begins.
     pub start_time: f32,
@@ -13,8 +16,20 @@ pub struct RunStats {
     /// entry without touching this struct.
     pub kills: HashMap<&'static str, u32>,
     pub scrap_collected: u32,
+    /// Placements, upgrades and repairs.
     pub scrap_spent: u32,
+    /// Sale refunds: a right click, or the pile growing over a tower.
+    pub scrap_refunded: u32,
+    /// Scrap that escaping thieves carried off the map, their
+    /// `StolenScrap`. A thief killed first drops it instead.
+    pub scrap_stolen: u32,
+    /// The value of the drops that expired with nothing picking them up.
+    pub scrap_expired: u32,
     pub towers_placed: u32,
+    /// Upgrades bought, on any track (U, M or L).
+    pub upgrades: u32,
+    /// Repairs bought, of a damaged tower or of rubble.
+    pub repairs: u32,
     pub towers_sold: u32,
 }
 
@@ -23,12 +38,7 @@ impl RunStats {
     pub fn new(start_time: f32) -> Self {
         Self {
             start_time,
-            survival_time_secs: 0.0,
-            kills: HashMap::new(),
-            scrap_collected: 0,
-            scrap_spent: 0,
-            towers_placed: 0,
-            towers_sold: 0,
+            ..default()
         }
     }
 
@@ -68,7 +78,12 @@ mod tests {
         assert_eq!(stats.total_kills(), 0);
         assert_eq!(stats.scrap_collected, 0);
         assert_eq!(stats.scrap_spent, 0);
+        assert_eq!(stats.scrap_refunded, 0);
+        assert_eq!(stats.scrap_stolen, 0);
+        assert_eq!(stats.scrap_expired, 0);
         assert_eq!(stats.towers_placed, 0);
+        assert_eq!(stats.upgrades, 0);
+        assert_eq!(stats.repairs, 0);
         assert_eq!(stats.towers_sold, 0);
     }
 
