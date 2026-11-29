@@ -27,6 +27,8 @@ use crate::pile::systems::{compute_pile_cells, pile_radius};
 use crate::records::RecordsPlugin;
 use crate::states::{GameMode, GameState, PlayPhase};
 use crate::stats::resources::RunStats;
+use crate::stats::systems::count_tower_records;
+use crate::stats::towers::{TowerRecord, TowerRecords};
 use crate::tower::TowerPlugin;
 use crate::tower::components::{
     BaseCost, Damage, ProjectileVisuals, Range, SlowOnHit, TargetingMode, Tower, TowerBlueprint,
@@ -365,6 +367,23 @@ pub fn test_wave_manager() -> WaveManager {
 /// `RunStats` with `start_time = 0` and all counters zeroed.
 pub fn make_test_stats() -> RunStats {
     RunStats::new(0.0)
+}
+
+/// Counts the gameplay records into an empty `TowerRecords` in
+/// `PostUpdate`, as `StatsPlugin` does, for an app without it. The app is
+/// Classic unless it has a `GameMode`.
+pub fn add_tower_records(app: &mut App) {
+    app.init_resource::<TowerRecords>()
+        .init_resource::<GameMode>()
+        .add_systems(PostUpdate, count_tower_records);
+}
+
+/// The record of `tower`. Panics if it has none.
+pub fn tower_record<'a>(app: &'a App, tower: &TowerId) -> &'a TowerRecord {
+    app.world()
+        .resource::<TowerRecords>()
+        .get(tower)
+        .unwrap_or_else(|| panic!("no record of {tower}"))
 }
 
 /// Minimal headless App for UI system testing.
