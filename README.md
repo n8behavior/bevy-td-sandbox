@@ -155,8 +155,15 @@ RUST_LOG=bevy_td_sandbox=debug just run                 # all game diagnostics
 RUST_LOG=bevy_td_sandbox::tower=debug just run           # tower placement only
 RUST_LOG=bevy_td_sandbox::enemy=debug just run           # enemy spawns & movement
 RUST_LOG=bevy_td_sandbox::pathfinding=warn just run      # pathfinding failures & stuck enemies
+RUST_LOG=bevy_td_sandbox::diagnostics=debug just run     # wave summaries, per enemy kind
 RUST_LOG=debug just run                                  # everything (very noisy)
 ```
+
+Every build logs one summary line per Classic wave, and one at the end of an
+Endless run. It covers enemies spawned, killed, at the pile, escaped and
+alive, pathfinding failures, grid changes, stuck enemies, and towers placed,
+sold, turned to rubble and repaired. A `warn` line lists the stuck enemies.
+At `debug`, the counts are split by enemy kind, and the kills by source.
 
 ### Web / WASM builds
 

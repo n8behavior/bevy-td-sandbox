@@ -35,6 +35,7 @@ pub(crate) mod test_support {
     use bevy::prelude::*;
 
     use super::DevPlugin;
+    use crate::diagnostics::GameDiagnosticsPlugin;
     use crate::test_helpers::test_app;
 
     /// A headless app with [`DevPlugin`] and keyboard input, after its
@@ -43,11 +44,12 @@ pub(crate) mod test_support {
         with_dev(test_app())
     }
 
-    /// Adds keyboard input and [`DevPlugin`] to `app`, and runs its first
-    /// update.
+    /// Adds keyboard input, [`DevPlugin`], and the [`GameDiagnosticsPlugin`]
+    /// that keeps each enemy's `LastStep` as in the game, to `app`, and runs
+    /// its first update.
     pub fn with_dev(mut app: App) -> App {
         app.insert_resource(ButtonInput::<KeyCode>::default());
-        app.add_plugins(DevPlugin);
+        app.add_plugins((DevPlugin, GameDiagnosticsPlugin));
         app.update();
         app
     }

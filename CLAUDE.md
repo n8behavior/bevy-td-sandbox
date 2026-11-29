@@ -358,6 +358,22 @@ Gameplay facts follow "Events vs Messages" above:
     by right click (`sell_tower`) and one by the pile growing over the
     tower (`sell_towers_under_pile`) both write `TowerSold`.
 
+## Diagnostics
+
+`src/diagnostics/` (`GameDiagnosticsPlugin`, in every build) adds up the
+records, some triggers and its own stuck check into `WaveDiagnostics`, the
+open window. On `OnExit(PlayPhase::Defending)` the window becomes a
+`WaveSummary`: an `info` line, a `warn` line listing the stuck enemies when
+there are any, and `debug` lines per enemy kind. The summary goes into
+`DiagnosticsHistory`. A Classic run gets one per wave. An Endless run gets
+one, at its end.
+
+- There is one stuck rule: `pathfinding::systems::stuck_reason`. Diagnostics,
+  `check_stuck_enemies` and dev mode's Show pathing all call it.
+- `diagnostics::LastStep` is each enemy's cell and the time it entered it.
+  Read it for "how long has this enemy stood still"; don't keep another
+  copy.
+
 ## Spending Scrap
 
 The pile (`PileScrap`) is also the wallet. A purchase asks

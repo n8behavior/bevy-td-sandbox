@@ -7,8 +7,9 @@
 //!
 //! Each enemy keeps a [`Trail`] of its cells while dev mode is compiled in,
 //! with the display on or off, so turning it on mid-wave shows each whole
-//! history. Lines run through cell centers, with no jitter, so enemies in
-//! one corridor share one line.
+//! history. The time of its last cell change comes from its [`LastStep`],
+//! which the diagnostics keep in every build. Lines run through cell
+//! centers, with no jitter, so enemies in one corridor share one line.
 
 use bevy::prelude::*;
 use bevy_northstar::prelude::*;
@@ -17,6 +18,7 @@ use super::DevToggles;
 use super::indicator::update_indicator;
 use super::keys::SHOW_PATHING;
 use crate::common::constants::GridConfig;
+use crate::diagnostics::LastStep;
 use crate::enemy::components::{Enemy, EnemyName, EnemyRegistry};
 use crate::grid::systems::grid_to_world_cfg;
 use crate::pathfinding::systems::{Pathing, PathingItem, stuck_reason};
@@ -98,26 +100,16 @@ impl PathingMode {
 #[derive(Component, Debug, Default)]
 pub struct Trail {
     pub cells: Vec<UVec3>,
-    /// `Time::elapsed_secs` when the enemy's cell last changed.
-    pub changed_at: f32,
 }
 
 /// Starts a [`Trail`] at the spawn cell of each new enemy.
-pub fn start_trail(
-    add: On<Add<Enemy>>,
-    mut commands: Commands,
-    positions: Query<&AgentPos>,
-    time: Res<Time>,
-) {
+pub fn start_trail(add: On<Add<Enemy>>, mut commands: Commands, positions: Query<&AgentPos>) {
     // An enemy without an `AgentPos` yet gets its first cell from `record_trails`.
     let cells = positions
         .get(add.entity)
         .map(|pos| vec![pos.0])
         .unwrap_or_default();
-    commands.entity(add.entity).insert(Trail {
-        cells,
-        changed_at: time.elapsed_secs(),
-    });
+    commands.entity(add.entity).insert(Trail { cells });
 }
 
 /// Adds a cell to an enemy's [`Trail`] when its `AgentPos` moves into one.
@@ -125,12 +117,10 @@ pub fn start_trail(
 /// mostly with the cell it already has.
 pub fn record_trails(
     mut enemies: Query<(&AgentPos, &mut Trail), (With<Enemy>, Changed<AgentPos>)>,
-    time: Res<Time>,
 ) {
     for (pos, mut trail) in &mut enemies {
         if trail.cells.last() != Some(&pos.0) {
             trail.cells.push(pos.0);
-            trail.changed_at = time.elapsed_secs();
         }
     }
 }
@@ -185,9 +175,9 @@ pub fn goal_out_of_reach(pathing: &PathingItem) -> bool {
 }
 
 /// Whether the enemy has a pathing problem at `now`, by the shared stuck
-/// rule, with the time since its last cell change from its trail.
-pub fn is_problem(pathing: &PathingItem, trail: &Trail, now: f32) -> bool {
-    stuck_reason(pathing, Some(now - trail.changed_at)).is_some()
+/// rule, with the time since its last cell change from its [`LastStep`].
+pub fn is_problem(pathing: &PathingItem, last_step: &LastStep, now: f32) -> bool {
+    stuck_reason(pathing, Some(last_step.still_secs(now))).is_some()
 }
 
 /// Draws the route of each enemy that the mode shows: traveled in the
@@ -196,15 +186,15 @@ pub fn is_problem(pathing: &PathingItem, trail: &Trail, now: f32) -> bool {
 /// while the mode is not Off.
 pub fn draw_pathing(
     mode: Res<PathingMode>,
-    enemies: Query<(&Transform, &Trail, Option<&EnemyName>, Pathing), With<Enemy>>,
+    enemies: Query<(&Transform, &Trail, &LastStep, Option<&EnemyName>, Pathing), With<Enemy>>,
     registry: Res<EnemyRegistry>,
     config: Res<GridConfig>,
     time: Res<Time>,
     mut gizmos: Gizmos,
 ) {
     let now = time.elapsed_secs();
-    for (transform, trail, name, pathing) in &enemies {
-        let problem = is_problem(&pathing, trail, now);
+    for (transform, trail, last_step, name, pathing) in &enemies {
+        let problem = is_problem(&pathing, last_step, now);
         if !mode.shows(problem) {
             continue;
         }
@@ -243,8 +233,6 @@ mod tests {
     use crate::test_helpers::{
         EnemyBuilder, spawn_test_grid, test_app, test_app_with_assets, test_grid_config,
     };
-    use bevy::time::TimeUpdateStrategy;
-    use std::time::Duration;
 
     fn cell(x: u32, y: u32) -> UVec3 {
         UVec3::new(x, y, 0)
@@ -263,10 +251,10 @@ mod tests {
         }
     }
 
-    fn trail_since(changed_at: f32) -> Trail {
-        Trail {
-            cells: vec![cell(5, 5)],
-            changed_at,
+    fn stepped_at(at_secs: f32) -> LastStep {
+        LastStep {
+            cell: cell(5, 5),
+            at_secs,
         }
     }
 
@@ -304,9 +292,6 @@ mod tests {
     #[test]
     fn trail_records_each_cell_change() {
         let mut app = dev_app();
-        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
-            100,
-        )));
         let enemy = app.world_mut().spawn((Enemy, AgentPos(cell(5, 5)))).id();
         app.update();
 
@@ -314,7 +299,6 @@ mod tests {
             app.world_mut().get_mut::<AgentPos>(enemy).unwrap().0 = next;
             app.update();
         }
-        let changed_at = app.world().get::<Trail>(enemy).unwrap().changed_at;
 
         // Updates without a cell change, one of them a write of the same cell.
         app.update();
@@ -326,8 +310,6 @@ mod tests {
             trail.cells,
             [cell(5, 5), cell(6, 5), cell(7, 6), cell(7, 7)]
         );
-        assert!(changed_at > 0.0);
-        assert_eq!(trail.changed_at, changed_at, "no cell change since");
     }
 
     #[test]
@@ -344,7 +326,6 @@ mod tests {
     fn traveled_route_ends_at_the_enemy() {
         let trail = Trail {
             cells: vec![cell(5, 5), cell(6, 5)],
-            changed_at: 0.0,
         };
         let position = center(6, 5) + Vec2::new(3.0, -2.0);
         assert_eq!(
@@ -410,11 +391,11 @@ mod tests {
             app.update();
         }
 
-        let mut query = app.world_mut().query::<(Pathing, &Trail)>();
-        let (pathing, trail) = query.get(app.world(), enemy).unwrap();
+        let mut query = app.world_mut().query::<(Pathing, &LastStep)>();
+        let (pathing, last_step) = query.get(app.world(), enemy).unwrap();
         assert!(pathing.failed, "pathfinding should fail");
         assert!(remaining_route(Vec2::ZERO, &pathing, &test_grid_config()).is_empty());
-        assert!(is_problem(&pathing, trail, trail.changed_at));
+        assert!(is_problem(&pathing, last_step, last_step.at_secs));
     }
 
     #[test]
@@ -425,12 +406,12 @@ mod tests {
             pathfind: Some(&pathfind),
             ..no_pathing()
         };
-        assert!(is_problem(&pathing, &trail_since(10.0), 10.0));
+        assert!(is_problem(&pathing, &stepped_at(10.0), 10.0));
     }
 
     #[test]
     fn is_problem_without_pathfind_path_or_next_pos() {
-        assert!(is_problem(&no_pathing(), &trail_since(10.0), 10.0));
+        assert!(is_problem(&no_pathing(), &stepped_at(10.0), 10.0));
     }
 
     #[test]
@@ -441,8 +422,8 @@ mod tests {
             ..no_pathing()
         };
         assert_eq!(NOT_MOVING_SECS, 5.0);
-        assert!(is_problem(&pathing, &trail_since(10.0), 15.0));
-        assert!(!is_problem(&pathing, &trail_since(10.0), 14.0));
+        assert!(is_problem(&pathing, &stepped_at(10.0), 15.0));
+        assert!(!is_problem(&pathing, &stepped_at(10.0), 14.0));
     }
 
     #[test]
@@ -456,7 +437,7 @@ mod tests {
             next_pos: Some(&next_pos),
             ..no_pathing()
         };
-        assert!(!is_problem(&pathing, &trail_since(10.0), 10.5));
+        assert!(!is_problem(&pathing, &stepped_at(10.0), 10.5));
         assert!(!goal_out_of_reach(&pathing));
     }
 
@@ -476,10 +457,10 @@ mod tests {
         };
         let now = 20.0;
         let enemies = [
-            ("moving", walking(), trail_since(now - 0.5)),
-            ("failed", failed, trail_since(now - 0.5)),
-            ("no route", no_pathing(), trail_since(now - 0.5)),
-            ("not moving", walking(), trail_since(now - 6.0)),
+            ("moving", walking(), stepped_at(now - 0.5)),
+            ("failed", failed, stepped_at(now - 0.5)),
+            ("no route", no_pathing(), stepped_at(now - 0.5)),
+            ("not moving", walking(), stepped_at(now - 6.0)),
         ];
         let shown = |mode: PathingMode| -> Vec<&str> {
             enemies
