@@ -328,6 +328,28 @@ Enemy types escalate over time:
 
 Stats scale with elapsed time: every 30 seconds of survival counts as one wave, so enemies gain **+15% HP** and **+5% speed** per 30 seconds — the same per-wave curve as Classic.
 
+## After Each Wave
+
+In Classic, the Building phase after a wave shows a summary of that wave at the top left, below the HUD bar:
+
+```
+== WAVE 7 DONE (1:42) ==
+Kills 38   Leaked 2 (Runner 2)
+Scrap +410 picked up   -350 spent   +30 refunds
+Lost: 25 stolen, 15 expired
+Pile 240 -> 310
+Towers: +2 placed, 1 upgraded, 1 lost, 1 repaired, 0 sold
+Top: Railgun #1 820 dmg, ScrapGun #3 400, Explosive #2 380
+Idle: Magnet #1, TarPit #2
+```
+
+- It counts the wave and the Building phase before it, so what you spend, place and sell between waves shows in the next wave's summary. The time in the title is the wave's alone.
+- **Leaked** counts the enemies that escaped, by type. **Lost** is scrap gone for good: **stolen** is what escaping thieves carried off the map, and **expired** the drops that nothing picked up in time.
+- **Pile** is your scrap when the Building phase before the wave started, and when the wave ended.
+- **Towers:** **upgraded** counts each upgrade bought (U, M or L), **lost** the towers turned to rubble, and **repaired** each repair bought.
+- **Top** names the 3 towers that dealt the most damage in that wave. **Idle** names the towers you still have that dealt no damage, picked up no scrap and slowed nothing in that wave: up to 3, then "and N more". A tower is named by its type and number: **ScrapGun #3** is the third Scrap Gun of the run.
+- Tab hides it with the other panels, and it goes when the next wave starts. There is none before wave 1, after the last wave or a lost one (the end-of-run screen shows then), or in Endless.
+
 ## End-of-Run Stats
 
 When a run ends, a stats screen shows:

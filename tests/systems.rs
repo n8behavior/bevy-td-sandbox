@@ -22,6 +22,7 @@ use bevy_td_sandbox::common::constants::{
     TILE_SIZE,
 };
 use bevy_td_sandbox::common::shapes::Shape;
+use bevy_td_sandbox::diagnostics::EnemyCounts;
 use bevy_td_sandbox::economy::components::ScrapDrop;
 use bevy_td_sandbox::economy::systems::{on_enemy_died_spawn_drop, scrap_drop_lifetime};
 use bevy_td_sandbox::endless::resources::EndlessSpawner;
@@ -58,7 +59,10 @@ use bevy_td_sandbox::records::{
 use bevy_td_sandbox::shader::{CircleMaterial, CircleMesh};
 use bevy_td_sandbox::states::{GameMode, GameState, PlayPhase};
 use bevy_td_sandbox::stats::resources::RunStats;
-use bevy_td_sandbox::stats::towers::TowerStatus;
+use bevy_td_sandbox::stats::summary::{WaveSummaryPanel, spawn_wave_summary, summary_lines};
+use bevy_td_sandbox::stats::systems::on_enemy_escaped_stats;
+use bevy_td_sandbox::stats::towers::{TowerRecord, TowerStatus};
+use bevy_td_sandbox::stats::waves::{ScrapFlow, TowerCounts, WaveRecord, WaveRecords};
 use bevy_td_sandbox::terrain::components::{Terrain, TerrainMap};
 use bevy_td_sandbox::terrain::systems::{apply_puddle_slow, apply_radioactive_damage};
 use bevy_td_sandbox::test_helpers::*;
@@ -91,8 +95,9 @@ use bevy_td_sandbox::tower::upgrade::{
 use bevy_td_sandbox::tuning::{Tuned, TuningData, TuningFile, parse};
 use bevy_td_sandbox::ui::hud::*;
 use bevy_td_sandbox::ui::tower_menu::{
-    PaletteCost, TowerPaletteIndex, UNAFFORDABLE_COLOR, WavePreviewPanel, highlight_selected_tower,
-    refresh_tower_palette, setup_tower_palette, tint_palette_costs, update_wave_preview,
+    PaletteCost, TowerPalette, TowerPaletteIndex, UNAFFORDABLE_COLOR, WavePreviewPanel,
+    highlight_selected_tower, refresh_tower_palette, setup_tower_palette, tint_palette_costs,
+    update_wave_preview,
 };
 use bevy_td_sandbox::wave::resources::{WaveConfig, WaveManager};
 use bevy_td_sandbox::wave::systems::{
@@ -908,10 +913,11 @@ fn pile_sells_the_towers_it_grows_over() {
 }
 
 /// A sale by the pile growing over a tower ends the tower's record, as a
-/// right-click sale does.
+/// right-click sale does, and counts its refund in the run's stats.
 #[test]
 fn pile_growing_over_a_tower_writes_tower_sold() {
     let mut app = tower_sale_app(STARTING_SCRAP);
+    app.insert_resource(make_test_stats());
     let center = test_grid_config().center().truncate().as_ivec2();
     let active_cell = center + IVec2::X;
     let rubble_cell = center + IVec2::Y;
@@ -938,6 +944,9 @@ fn pile_growing_over_a_tower_writes_tower_sold() {
         sold, expected,
         "one record per tower sold, none for the far one"
     );
+    let stats = app.world().resource::<RunStats>();
+    assert_eq!(stats.towers_sold, 2);
+    assert_eq!(stats.scrap_refunded, 60 + 120);
 }
 
 /// Puts a window and a 2D camera over the 40x32 test grid, with the cursor
@@ -5633,6 +5642,7 @@ fn placing_and_selling_a_tower_write_tower_placed_and_tower_sold() {
     assert_eq!(stats.towers_placed, 1);
     assert_eq!(stats.scrap_spent, 10);
     assert_eq!(stats.towers_sold, 1);
+    assert_eq!(stats.scrap_refunded, 6);
 }
 
 #[test]
@@ -5671,12 +5681,14 @@ fn a_placement_starts_the_towers_record_with_its_cost() {
 
 /// Places a tower for 100, then pays two `K` upgrades of it, with `K`'s
 /// tables from `tuning`. The record's cost holds the placement and both
-/// upgrades, as the tower's `TowerCost` does.
+/// upgrades, as the tower's `TowerCost` does, and the run's stats count
+/// both upgrades.
 fn assert_upgrades_add_to_the_cost<K: UpgradeKind>(tuning: K::Tuning) {
     let mut app = test_app();
     app.insert_resource(tuning);
     insert_pile(&mut app, 10_000);
     add_tower_records(&mut app);
+    app.insert_resource(make_test_stats());
     app.init_resource::<ButtonInput<KeyCode>>();
     app.add_message::<UpgradeApplied<K>>();
     let id = TowerId {
@@ -5714,6 +5726,9 @@ fn assert_upgrades_add_to_the_cost<K: UpgradeKind>(tuning: K::Tuning) {
     assert_eq!(record.invested, 100 + upgrades, "{} upgrades", K::LABEL);
     assert_eq!(record.invested, component::<TowerCost>(&app, tower).0);
     assert_eq!(record.cost(), 100 + upgrades);
+    let stats = app.world().resource::<RunStats>();
+    assert_eq!(stats.upgrades, 2);
+    assert_eq!(stats.scrap_spent, upgrades);
 }
 
 #[test]
@@ -5737,6 +5752,7 @@ fn repairs_add_to_the_towers_cost() {
     insert_tower_rules(&mut app);
     insert_pile(&mut app, 10_000);
     add_tower_records(&mut app);
+    app.insert_resource(make_test_stats());
     app.init_resource::<ButtonInput<KeyCode>>();
     let id = TowerId {
         kind: "ScrapGun",
@@ -5784,6 +5800,9 @@ fn repairs_add_to_the_towers_cost() {
     assert_eq!(record.repairs_spent, damaged + rubble);
     assert_eq!(record.invested, 100, "repairs are not in TowerCost");
     assert_eq!(record.cost(), 100 + damaged + rubble);
+    let stats = app.world().resource::<RunStats>();
+    assert_eq!(stats.repairs, 2, "a damaged tower's repair and rubble's");
+    assert_eq!(stats.scrap_spent, damaged + rubble);
 }
 
 #[test]
@@ -6010,6 +6029,80 @@ fn an_expired_drop_returns_nothing() {
     let record = tower_record(&app, &RETURN_GUN);
     assert_close(record.kill_points, 1.0, "the only tower that damaged it");
     assert_eq!(record.returned, 0);
+    let stats = app.world().resource::<RunStats>();
+    assert_eq!(stats.scrap_expired, 10);
+    assert_eq!(stats.scrap_collected, 0);
+}
+
+/// A drop picked up in the frame its lifetime ends counts as picked up,
+/// not as expired too: `EconomyPlugin` runs `scrap_drop_lifetime` after
+/// `scrap_magnet_collect`.
+#[test]
+fn a_drop_picked_up_in_its_last_frame_does_not_also_expire() {
+    let mut app = test_app();
+    insert_pile(&mut app, 0);
+    app.insert_resource(make_test_stats())
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            100,
+        )))
+        .init_state::<GameState>()
+        .add_plugins(bevy_td_sandbox::economy::EconomyPlugin)
+        .add_systems(Update, scrap_magnet_collect);
+    set_game_state(&mut app, GameState::Playing);
+    app.world_mut().spawn((
+        ScrapCollector {
+            range: PILE_COLLECTOR_RANGE,
+        },
+        Transform::default(),
+    ));
+    let mut lifetime = Timer::from_seconds(1.0, TimerMode::Once);
+    lifetime.tick(Duration::from_millis(950));
+    app.world_mut().spawn((
+        ScrapDrop {
+            value: 10,
+            lifetime,
+            dropped_by: None,
+        },
+        Sprite::default(),
+        Transform::default(),
+    ));
+
+    app.update();
+
+    let mut drops = app.world_mut().query::<&ScrapDrop>();
+    assert_eq!(drops.iter(app.world()).count(), 0);
+    let stats = app.world().resource::<RunStats>();
+    assert_eq!(stats.scrap_collected, 10);
+    assert_eq!(stats.scrap_expired, 0);
+}
+
+/// A thief that escapes with stolen scrap adds it to the run's stats; one
+/// that escapes with nothing adds nothing.
+#[test]
+fn an_escaping_thief_counts_the_scrap_it_carries_off() {
+    let mut app = test_app();
+    app.insert_resource(make_test_stats())
+        .insert_resource(test_grid_config())
+        .add_observer(on_enemy_escaped_stats)
+        .add_systems(Update, enemy_escaped);
+    let edge = grid_to_world_cfg(UVec3::new(0, 16, 0), &test_grid_config());
+    for stolen in [Some(7), None] {
+        let mut thief = app.world_mut().spawn((
+            Enemy,
+            EnemyState::Fleeing,
+            StealsScrap,
+            Transform::from_translation(edge.extend(0.0)),
+        ));
+        if let Some(stolen) = stolen {
+            thief.insert(StolenScrap(stolen));
+        }
+    }
+
+    app.update();
+
+    let mut enemies = app.world_mut().query_filtered::<(), With<Enemy>>();
+    assert_eq!(enemies.iter(app.world()).count(), 0, "both escaped");
+    assert_eq!(app.world().resource::<RunStats>().scrap_stolen, 7);
 }
 
 /// Fixed ticks run, counted in `FixedUpdate`.
@@ -6120,7 +6213,7 @@ fn a_rubble_magnet_records_no_slow_time() {
 }
 
 // ---------------------------------------------------------------------------
-// Layout at 1280x720: the tower panel and the wave preview don't touch
+// Layout at 1280x720: the panels that share a side of the screen don't touch
 // ---------------------------------------------------------------------------
 
 /// The game in a 1280x720 window, with no window system, renderer or log,
@@ -6243,6 +6336,147 @@ fn the_tallest_tower_panel_and_wave_preview_do_not_touch_at_1280x720() {
         preview_bottom - preview_top,
         panel_bottom - panel_top,
     );
+}
+
+/// The left and the right of `entity`'s UI node, in logical pixels from
+/// the left of the window.
+fn node_x_span(app: &App, entity: Entity) -> (f32, f32) {
+    let node = component::<ComputedNode>(app, entity);
+    let center = component::<UiGlobalTransform>(app, entity).translation;
+    let half = node.size().x / 2.0;
+    let scale = node.inverse_scale_factor();
+    ((center.x - half) * scale, (center.x + half) * scale)
+}
+
+/// The tallest wave summary has all 8 lines. Its widest lines name the
+/// longest tower kind, with two-digit serials and counts.
+fn widest_wave_summary() -> WaveRecord {
+    let chain = |serial| TowerId {
+        kind: "Chain Lightning",
+        serial,
+        cell: IVec2::new(serial as i32, 3),
+    };
+    let tower = |serial, damage| TowerRecord {
+        damage_dealt: damage,
+        ..TowerRecord::new(chain(serial))
+    };
+    let counts = |spawned, killed, escaped| EnemyCounts {
+        spawned,
+        killed,
+        escaped,
+        ..default()
+    };
+    WaveRecord {
+        wave: 19,
+        duration_secs: 599.0,
+        enemies: [
+            ("Shambler", counts(43, 31, 12)),
+            ("Runner", counts(21, 10, 11)),
+            ("Brute", counts(10, 0, 10)),
+            ("Raider", counts(5, 0, 5)),
+        ]
+        .into_iter()
+        .collect(),
+        scrap: ScrapFlow {
+            picked_up: 12_345,
+            spent: 12_345,
+            refunds: 12_345,
+            stolen: 12_345,
+            expired: 12_345,
+        },
+        pile_start: 12_345,
+        pile_end: 12_345,
+        towers: TowerCounts {
+            placed: 99,
+            upgraded: 99,
+            lost: 99,
+            repaired: 99,
+            sold: 99,
+        },
+        tower_deltas: vec![
+            tower(10, 99_999.0),
+            tower(11, 99_998.0),
+            tower(12, 99_997.0),
+            tower(13, 0.0),
+            tower(14, 0.0),
+            tower(15, 0.0),
+            tower(16, 0.0),
+            tower(17, 0.0),
+        ],
+    }
+}
+
+/// The wave summary at the top left and the tower palette at the bottom
+/// left don't touch, nor does the summary reach the wave preview at the top
+/// right. Each is at its tallest: the summary with all 8 lines, the
+/// palette in Classic with every hint.
+#[test]
+fn the_tallest_wave_summary_does_not_touch_the_tower_palette_at_1280x720() {
+    let mut app = game_at_1280x720();
+    let record = widest_wave_summary();
+    let lines = summary_lines(&record);
+    assert_eq!(lines.len(), 8, "{lines:?}");
+    app.world_mut()
+        .run_system_once(move |mut commands: Commands| {
+            spawn_wave_summary(&mut commands, &record, HudState::Visible);
+        })
+        .unwrap();
+    app.update();
+
+    let summary = single_with::<WaveSummaryPanel>(&mut app);
+    let (summary_top, summary_bottom) = node_span(&app, summary);
+    let palette = single_with::<TowerPalette>(&mut app);
+    let (palette_top, palette_bottom) = node_span(&app, palette);
+    assert!(
+        summary_bottom < palette_top,
+        "the summary ({:.0} px, from {summary_top:.0} down to {summary_bottom:.0}) reaches \
+         the palette ({:.0} px, from {palette_top:.0} down to {palette_bottom:.0})",
+        summary_bottom - summary_top,
+        palette_bottom - palette_top,
+    );
+
+    let (_, summary_right) = node_x_span(&app, summary);
+    let preview = single_with::<WavePreviewPanel>(&mut app);
+    let (preview_left, _) = node_x_span(&app, preview);
+    assert!(
+        summary_right < preview_left,
+        "the summary (to {summary_right:.0} px) reaches the wave preview (from \
+         {preview_left:.0} px)"
+    );
+}
+
+/// In the whole game, a Classic wave writes its record from the start of
+/// the run, and the Building phase after it shows its summary.
+#[test]
+fn a_classic_wave_writes_its_record_and_the_next_building_phase_shows_it() {
+    let mut app = game_at_1280x720();
+    let mut summaries = app
+        .world_mut()
+        .query_filtered::<(), With<WaveSummaryPanel>>();
+    assert_eq!(summaries.iter(app.world()).count(), 0, "none before wave 1");
+
+    app.world_mut()
+        .resource_mut::<NextState<PlayPhase>>()
+        .set(PlayPhase::Defending);
+    app.update();
+    // A wave with no enemies ends at once.
+    app.world_mut()
+        .resource_mut::<WaveManager>()
+        .spawn_queue
+        .clear();
+    update_until(&mut app, |world| {
+        *world.resource::<State<PlayPhase>>().get() == PlayPhase::Building
+    });
+
+    let records = &app.world().resource::<WaveRecords>().waves;
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].wave, 1);
+    assert_eq!(
+        records[0].pile_start, STARTING_SCRAP,
+        "from the run's start"
+    );
+    assert_eq!(records[0].pile_end, STARTING_SCRAP);
+    assert_eq!(summaries.iter(app.world()).count(), 1);
 }
 
 // ---------------------------------------------------------------------------

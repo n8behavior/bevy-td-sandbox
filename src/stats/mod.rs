@@ -1,11 +1,16 @@
-//! Per-run statistics: run totals in [`resources::RunStats`], and what each
-//! placed tower did in [`towers::TowerRecords`].
+//! Per-run statistics: run totals in [`resources::RunStats`], what each
+//! placed tower did in [`towers::TowerRecords`], and what happened in each
+//! Classic wave in [`waves::WaveRecords`].
 //!
-//! [`systems::init_stats`] inserts a zeroed `RunStats` and an empty
-//! `TowerRecords` on `OnEnter(Playing)`. [`systems::on_enemy_died_stats`]
-//! observes [`EnemyDied`](crate::enemy::events::EnemyDied) to increment
-//! per-type kill counters, and [`systems::track_survival_time`] updates
-//! elapsed time each frame.
+//! [`systems::init_stats`] inserts a zeroed `RunStats`, an empty
+//! `TowerRecords` and empty `WaveRecords` on `OnEnter(Playing)`.
+//! [`systems::on_enemy_died_stats`] observes
+//! [`EnemyDied`](crate::enemy::events::EnemyDied) to increment per-type
+//! kill counters, [`systems::on_enemy_escaped_stats`] counts the scrap
+//! that escaping thieves carry off, and [`systems::track_survival_time`]
+//! updates elapsed time each frame. The systems that spend, refund and
+//! expire scrap, and that upgrade and repair towers, count into `RunStats`
+//! where they happen.
 //!
 //! A tower's record starts with its `TowerPlaced` and outlives the tower.
 //! [`systems::count_tower_records`] counts the gameplay records
@@ -31,11 +36,18 @@
 //! ([`towers::ShownWave`], noted as each phase starts) or the run time.
 //!
 //! [`panel`] shows the inspected tower's record in the tower panel.
+//!
+//! A wave's record ([`waves`]) is written as the wave leaves Defending,
+//! from the diagnostics' window of it and the differences of `RunStats`
+//! and `TowerRecords` over its round, so it needs `GameDiagnosticsPlugin`
+//! too. [`summary`] shows it in the Building phase that follows.
 
 pub mod panel;
 pub mod resources;
+pub mod summary;
 pub mod systems;
 pub mod towers;
+pub mod waves;
 
 use std::time::Duration;
 
@@ -53,12 +65,29 @@ impl Plugin for StatsPlugin {
         // them, so they exist without it too.
         app.init_resource::<towers::TowerRecords>()
             .init_resource::<towers::ShownWave>()
+            .init_resource::<waves::WaveRecords>()
+            .init_resource::<waves::RoundStart>()
             .init_resource::<PanelSections>()
             .init_resource::<InspectedTower>()
             .add_systems(Startup, panel::register_tower_stats_section)
-            .add_systems(OnEnter(GameState::Playing), systems::init_stats)
-            .add_systems(OnEnter(PlayPhase::Building), systems::note_shown_wave)
+            .add_systems(
+                OnEnter(GameState::Playing),
+                (
+                    systems::init_stats,
+                    waves::start_first_round
+                        .after(systems::init_stats)
+                        .after(crate::pile::init_pile),
+                ),
+            )
+            .add_systems(
+                OnEnter(PlayPhase::Building),
+                (systems::note_shown_wave, summary::show_wave_summary),
+            )
             .add_systems(OnEnter(PlayPhase::Defending), systems::note_shown_wave)
+            .add_systems(
+                OnExit(PlayPhase::Defending),
+                waves::write_wave_record.after(crate::diagnostics::systems::close_window),
+            )
             .add_systems(
                 Update,
                 (
@@ -74,7 +103,8 @@ impl Plugin for StatsPlugin {
                 PostUpdate,
                 systems::count_tower_records.run_if(in_state(GameState::Playing)),
             )
-            .add_observer(systems::on_enemy_died_stats);
+            .add_observer(systems::on_enemy_died_stats)
+            .add_observer(systems::on_enemy_escaped_stats);
     }
 }
 

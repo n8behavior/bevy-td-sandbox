@@ -1,8 +1,8 @@
 use bevy::prelude::*;
 
 use crate::endless::resources::EndlessSpawner;
-use crate::enemy::components::EnemyName;
-use crate::enemy::events::EnemyDied;
+use crate::enemy::components::{EnemyName, StolenScrap};
+use crate::enemy::events::{EnemyDied, EnemyEscaped};
 use crate::records::{
     DamageDealt, EnemyKilled, ScrapCollected, TowerDamaged, TowerPlaced, TowerSold,
 };
@@ -11,11 +11,14 @@ use crate::wave::resources::WaveManager;
 
 use super::resources::RunStats;
 use super::towers::{RunMoment, ShownWave, TowerRecords};
+use super::waves::WaveRecords;
 
-/// Starts a run with zeroed `RunStats` and no tower records.
+/// Starts a run with zeroed `RunStats`, no tower records and no wave
+/// records.
 pub fn init_stats(mut commands: Commands, time: Res<Time>) {
     commands.insert_resource(RunStats::new(time.elapsed_secs()));
     commands.insert_resource(TowerRecords::default());
+    commands.insert_resource(WaveRecords::default());
 }
 
 pub fn track_survival_time(mut stats: ResMut<RunStats>, time: Res<Time>) {
@@ -30,6 +33,18 @@ pub fn on_enemy_died_stats(
 ) {
     if let Ok(name) = names.get(trigger.entity) {
         stats.record_kill(name.0);
+    }
+}
+
+/// Adds the scrap an escaping thief carries off, its `StolenScrap`, to
+/// `RunStats::scrap_stolen`.
+pub fn on_enemy_escaped_stats(
+    escaped: On<EnemyEscaped>,
+    stolen: Query<&StolenScrap>,
+    mut stats: ResMut<RunStats>,
+) {
+    if let Ok(stolen) = stolen.get(escaped.entity) {
+        stats.scrap_stolen += stolen.0;
     }
 }
 

@@ -6,6 +6,7 @@ use crate::common::constants::*;
 use crate::enemy::components::{LastDamagedBy, LootValue, SpawnAnimation, StolenScrap};
 use crate::enemy::events::EnemyDied;
 use crate::particles::systems::spawn_scrap_sparkle;
+use crate::stats::resources::RunStats;
 
 use super::components::ScrapDrop;
 
@@ -111,10 +112,15 @@ pub fn scrap_idle_rotation(mut drops: Query<&mut Transform, With<ScrapDrop>>, ti
     }
 }
 
+/// Blinks each drop near its end, and despawns the drops whose lifetime is
+/// over, adding their value to `RunStats::scrap_expired`. It runs after
+/// `scrap_magnet_collect`, so a drop picked up in its last frame doesn't
+/// also expire.
 pub fn scrap_drop_lifetime(
     mut commands: Commands,
     mut drops: Query<(Entity, &mut ScrapDrop, &mut Sprite)>,
     time: Res<Time>,
+    mut stats: Option<ResMut<RunStats>>,
 ) {
     for (entity, mut drop, mut sprite) in &mut drops {
         drop.lifetime.tick(time.delta());
@@ -125,6 +131,9 @@ pub fn scrap_drop_lifetime(
         }
 
         if drop.lifetime.is_finished() {
+            if let Some(stats) = stats.as_mut() {
+                stats.scrap_expired += drop.value;
+            }
             commands.entity(entity).despawn();
         }
     }

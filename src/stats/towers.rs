@@ -119,6 +119,26 @@ impl TowerRecord {
         i64::from(self.total_return()) - i64::from(self.cost())
     }
 
+    /// What the tower did since `start`, its record at an earlier moment:
+    /// each count minus the count in `start`, or the whole record for a
+    /// tower placed since. The status and `paid_off` stay this record's.
+    pub fn since(&self, start: Option<&TowerRecord>) -> TowerRecord {
+        let Some(start) = start else {
+            return self.clone();
+        };
+        TowerRecord {
+            invested: self.invested.saturating_sub(start.invested),
+            repairs_spent: self.repairs_spent.saturating_sub(start.repairs_spent),
+            returned: self.returned.saturating_sub(start.returned),
+            refund: self.refund.saturating_sub(start.refund),
+            kills: self.kills.saturating_sub(start.kills),
+            damage_dealt: self.damage_dealt - start.damage_dealt,
+            damage_taken: self.damage_taken - start.damage_taken,
+            slow_secs: self.slow_secs - start.slow_secs,
+            ..self.clone()
+        }
+    }
+
     /// Notes `now` as the moment the tower paid off, the first time its net
     /// is at least 0. Only a return raises the net, so only a return calls
     /// it.
@@ -139,13 +159,33 @@ impl TowerRecord {
 /// `apply_track_upgrade`, repair costs in `apply_repair`, and slow time in
 /// `slow_aura`. Sources without a `TowerId` (the pile, terrain) have no
 /// record.
-#[derive(Resource, Default, Debug)]
+///
+/// A copy of it at the start of a round gives what each tower did in the
+/// round: [`Self::since`].
+#[derive(Resource, Clone, Default, Debug)]
 pub struct TowerRecords(HashMap<TowerId, TowerRecord>);
 
 impl TowerRecords {
     /// The record of `tower`, if it was placed in this run.
     pub fn get(&self, tower: &TowerId) -> Option<&TowerRecord> {
         self.0.get(tower)
+    }
+
+    /// What each tower did since `start`, a copy of the records at an
+    /// earlier moment ([`TowerRecord::since`]), in `TowerId` order: by
+    /// kind, then serial. A tower already sold at `start` is left out.
+    pub fn since(&self, start: &TowerRecords) -> Vec<TowerRecord> {
+        let mut deltas: Vec<TowerRecord> = self
+            .0
+            .values()
+            .filter_map(|record| {
+                let before = start.get(&record.id);
+                let sold = before.is_some_and(|before| before.status == TowerStatus::Sold);
+                (!sold).then(|| record.since(before))
+            })
+            .collect();
+        deltas.sort_by_key(|record| (record.id.kind, record.id.serial));
+        deltas
     }
 
     pub fn len(&self) -> usize {
@@ -454,6 +494,85 @@ mod tests {
             0.0,
             "a tower that didn't damage the enemy"
         );
+    }
+
+    #[test]
+    fn since_is_each_count_minus_its_count_at_the_start() {
+        let gun = id("ScrapGun", 1);
+        let mut records = placed(gun, 100);
+        let hit = DamageDealt {
+            source: DamageSource::Tower(gun),
+            target: Entity::PLACEHOLDER,
+            target_kind: Some("Runner"),
+            raw: 12.0,
+            dealt: 12.0,
+            overkill: 0.0,
+        };
+        let kill = EnemyKilled {
+            enemy: Entity::PLACEHOLDER,
+            kind: Some("Runner"),
+            killer: Some(DamageSource::Tower(gun)),
+            loot: 10,
+        };
+        let attack = TowerDamaged {
+            tower: gun,
+            attacker: Entity::PLACEHOLDER,
+            attacker_kind: Some("Brute"),
+            raw: 20.0,
+            dealt: 20.0,
+            destroyed: false,
+        };
+        records.count_damage(&hit);
+        records.count_kill(&kill);
+        records.count_hit(&attack);
+        records.count_pickup(&pickup(Collector::Pile, 10, Some(gun)), None);
+        records.count_slow(&gun, 2.0);
+        let start = records.clone();
+
+        records.count_upgrade(&gun, 50);
+        records.count_repair(&gun, 30);
+        records.count_damage(&hit);
+        records.count_kill(&kill);
+        records.count_hit(&TowerDamaged {
+            destroyed: true,
+            ..attack
+        });
+        records.count_pickup(&pickup(Collector::Tower(gun), 15, None), None);
+        records.count_slow(&gun, 1.5);
+
+        let deltas = records.since(&start);
+        assert_eq!(deltas.len(), 1);
+        let delta = &deltas[0];
+        assert_eq!(delta.invested, 50);
+        assert_eq!(delta.repairs_spent, 30);
+        assert_eq!(delta.returned, 15);
+        assert_eq!(delta.kills, 1);
+        assert_eq!(delta.damage_dealt, 12.0);
+        assert_eq!(delta.damage_taken, 20.0);
+        assert_eq!(delta.slow_secs, 1.5);
+        assert_eq!(delta.status, TowerStatus::Rubble, "the status at the end");
+    }
+
+    #[test]
+    fn since_has_all_of_a_tower_placed_since_and_none_of_one_sold_before() {
+        let gun = id("ScrapGun", 1);
+        let magnet = id("Magnet", 1);
+        let mut records = placed(gun, 100);
+        records.count_sale(
+            &TowerSold {
+                tower: gun,
+                refund: 60,
+            },
+            None,
+        );
+        let start = records.clone();
+        records.count_placed(&TowerPlaced {
+            tower: magnet,
+            cost: 80,
+        });
+
+        let deltas = records.since(&start);
+        assert_eq!(deltas, [records.get(&magnet).unwrap().clone()]);
     }
 
     #[test]

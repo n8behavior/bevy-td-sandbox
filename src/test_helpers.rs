@@ -7,12 +7,14 @@
 use bevy::asset::LoadState;
 use bevy::ecs::system::RunSystemOnce;
 use bevy::prelude::*;
+use bevy::time::TimeUpdateStrategy;
 use bevy_northstar::prelude::*;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use crate::common::constants::{CHUNK_SIZE, GridConfig};
 use crate::common::shapes::{Shape, ShapeImages, ShapesPlugin};
+use crate::diagnostics::GameDiagnosticsPlugin;
 use crate::enemy::boss::BossPlugin;
 use crate::enemy::brute::BrutePlugin;
 use crate::enemy::components::{
@@ -28,9 +30,11 @@ use crate::pile::resources::{EdgeCells, PileGrowth, PileScrap, PileState};
 use crate::pile::systems::{compute_pile_cells, pile_radius};
 use crate::records::RecordsPlugin;
 use crate::states::{GameMode, GameState, PlayPhase};
+use crate::stats::StatsPlugin;
 use crate::stats::resources::RunStats;
 use crate::stats::systems::count_tower_records;
 use crate::stats::towers::{ShownWave, TowerRecord, TowerRecords};
+use crate::stats::waves::{WaveRecord, WaveRecords};
 use crate::tower::TowerPlugin;
 use crate::tower::components::{
     BaseCost, Damage, ProjectileVisuals, Range, SlowOnHit, TargetingMode, Tower, TowerBlueprint,
@@ -40,6 +44,7 @@ use crate::tower::placement::{SelectedTower, handle_tower_selection, spawn_previ
 use crate::tower::tuning::{TowerRules, TowerTypeRules};
 use crate::tuning::{TuningData, TuningFile, parse};
 use crate::wave::resources::WaveManager;
+use crate::wave::systems::{WaveComplete, generate_waves, on_wave_complete};
 
 /// Minimal headless App for testing (time ticking, no window/renderer).
 /// Registers the gameplay record messages, which damage systems write.
@@ -409,6 +414,54 @@ pub fn tower_record<'a>(app: &'a App, tower: &TowerId) -> &'a TowerRecord {
         .resource::<TowerRecords>()
         .get(tower)
         .unwrap_or_else(|| panic!("no record of {tower}"))
+}
+
+/// The time each update of a [`wave_run_app`] advances.
+pub const WAVE_RUN_FRAME: Duration = Duration::from_millis(250);
+
+/// A run in `mode`, at the Building phase before its first wave, with the
+/// stats, the diagnostics, the end of a Classic wave (`on_wave_complete`)
+/// and its real lineup of waves, and a pile of `scrap`. Each update
+/// advances [`WAVE_RUN_FRAME`].
+pub fn wave_run_app(mode: GameMode, scrap: u32) -> App {
+    let mut app = test_app();
+    app.init_state::<GameState>()
+        .add_sub_state::<PlayPhase>()
+        .insert_resource(mode)
+        .insert_resource(WaveManager {
+            waves: generate_waves(),
+            ..test_wave_manager()
+        })
+        .insert_resource(TimeUpdateStrategy::ManualDuration(WAVE_RUN_FRAME))
+        .add_plugins((StatsPlugin, GameDiagnosticsPlugin))
+        .add_observer(on_wave_complete);
+    insert_pile(&mut app, scrap);
+    app.update();
+    app.world_mut()
+        .resource_mut::<NextState<GameState>>()
+        .set(GameState::Playing);
+    app.update();
+    app
+}
+
+/// Starts the next wave of a [`wave_run_app`]: `PlayPhase::Defending`.
+pub fn start_wave(app: &mut App) {
+    app.world_mut()
+        .resource_mut::<NextState<PlayPhase>>()
+        .set(PlayPhase::Defending);
+    app.update();
+}
+
+/// Ends the wave of a [`wave_run_app`] as `check_wave_complete` does: it
+/// triggers `WaveComplete`, and the next update leaves Defending.
+pub fn complete_wave(app: &mut App) {
+    app.world_mut().trigger(WaveComplete);
+    app.update();
+}
+
+/// The wave records of the run, oldest first.
+pub fn wave_records(app: &App) -> &[WaveRecord] {
+    &app.world().resource::<WaveRecords>().waves
 }
 
 /// Minimal headless App for UI system testing.

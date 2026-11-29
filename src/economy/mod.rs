@@ -18,7 +18,12 @@ impl Plugin for EconomyPlugin {
             .add_observer(systems::on_enemy_died_scrap_sound)
             .add_systems(
                 Update,
-                (systems::scrap_drop_lifetime, systems::scrap_idle_rotation)
+                (
+                    // A drop picked up in its last frame is gone by then,
+                    // so it isn't counted as expired too.
+                    systems::scrap_drop_lifetime.after(crate::tower::systems::scrap_magnet_collect),
+                    systems::scrap_idle_rotation,
+                )
                     .run_if(in_state(GameState::Playing)),
             );
     }

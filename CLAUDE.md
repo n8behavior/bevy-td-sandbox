@@ -439,6 +439,14 @@ Gameplay facts follow "Events vs Messages" above:
   cost, or an aura's slow time: `apply_track_upgrade`, `apply_repair` and
   `slow_aura` add those where they happen. The tower panel shows it
   (`stats::panel`).
+- `stats::waves::WaveRecords` is what happened in each Classic wave and
+  the Building phase before it. `write_wave_record` writes it as the wave
+  leaves Defending, after the diagnostics close their window of it, so
+  the wave's last frame is counted. It reads the diagnostics' counts of
+  enemies and towers instead of counting them again, and takes the scrap,
+  upgrades, repairs and per-tower deltas as differences of `RunStats` and
+  `TowerRecords` over the round. The summary panel in the next Building
+  phase shows it (`stats::summary`).
 
 ## Diagnostics
 

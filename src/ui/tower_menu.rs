@@ -10,9 +10,11 @@ use crate::ui::hud::{HudPanel, HudState};
 use crate::wave::resources::WaveManager;
 use bevy::prelude::*;
 
-const LABEL_COLOR: Color = Color::srgb(0.95, 0.85, 0.5);
+/// The color of a panel's title line.
+pub(crate) const LABEL_COLOR: Color = Color::srgb(0.95, 0.85, 0.5);
 const HINT_COLOR: Color = Color::srgb(0.7, 0.65, 0.5);
-const STAT_COLOR: Color = Color::srgb(0.6, 0.6, 0.55);
+/// The color of a panel's plain lines.
+pub(crate) const STAT_COLOR: Color = Color::srgb(0.6, 0.6, 0.55);
 /// The red of a cost that a purchase can't pay now, in the palette and the
 /// upgrade panel.
 pub const UNAFFORDABLE_COLOR: Color = Color::srgb(0.9, 0.3, 0.3);
@@ -33,10 +35,17 @@ pub struct PaletteCost(pub usize);
 #[derive(Component)]
 pub struct WavePreviewPanel;
 
+/// Marker for the tower palette panel (bottom left).
+#[derive(Component)]
+pub struct TowerPalette;
+
 /// Where a UI panel is anchored on screen.
 pub enum PanelAnchor {
     BottomLeft,
     BottomRight,
+    /// Below the top HUD bar.
+    TopLeft,
+    /// Below the top HUD bar.
     TopRight,
 }
 
@@ -60,6 +69,10 @@ pub fn panel_node(anchor: PanelAnchor) -> (Node, BackgroundColor, DespawnOnExit<
         PanelAnchor::BottomRight => {
             node.bottom = Val::Px(10.0);
             node.right = Val::Px(10.0);
+        }
+        PanelAnchor::TopLeft => {
+            node.top = Val::Px(TOP_HUD_HEIGHT_PX + 10.0);
+            node.left = Val::Px(10.0);
         }
         PanelAnchor::TopRight => {
             node.top = Val::Px(TOP_HUD_HEIGHT_PX + 10.0);
@@ -103,7 +116,7 @@ pub fn setup_tower_palette(
     shapes: Res<ShapeImages>,
 ) {
     commands
-        .spawn((panel_node(PanelAnchor::BottomLeft), HudPanel))
+        .spawn((panel_node(PanelAnchor::BottomLeft), HudPanel, TowerPalette))
         .with_children(|parent| {
             parent.spawn((
                 Text::new(format!("TOWERS (1-{})", registry.blueprints.len())),
