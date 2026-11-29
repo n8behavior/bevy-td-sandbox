@@ -35,6 +35,7 @@ use bevy_td_sandbox::enemy::systems::{
 };
 use bevy_td_sandbox::grid::components::GridCell;
 use bevy_td_sandbox::grid::systems::grid_to_world_cfg;
+use bevy_td_sandbox::particles::ParticlesPlugin;
 use bevy_td_sandbox::pathfinding::GridChanged;
 use bevy_td_sandbox::pathfinding::systems::recalculate_enemy_paths;
 use bevy_td_sandbox::pile::PilePlugin;
@@ -43,7 +44,7 @@ use bevy_td_sandbox::pile::events::PileGrew;
 use bevy_td_sandbox::pile::resources::{EdgeCells, PileGrowth, PileScrap, PileState};
 use bevy_td_sandbox::pile::systems::{pile_can_grow, update_pile_state, update_pile_visuals};
 use bevy_td_sandbox::projectile::ProjectilePlugin;
-use bevy_td_sandbox::projectile::components::{AoEPayload, Projectile};
+use bevy_td_sandbox::projectile::components::{AoEPayload, Projectile, TrailParticle};
 use bevy_td_sandbox::projectile::events::ProjectileHit;
 use bevy_td_sandbox::projectile::systems::{
     on_projectile_hit_burst, on_projectile_hit_damage, on_projectile_hit_particles,
@@ -61,7 +62,9 @@ use bevy_td_sandbox::terrain::components::{Terrain, TerrainMap};
 use bevy_td_sandbox::terrain::systems::{apply_puddle_slow, apply_radioactive_damage};
 use bevy_td_sandbox::test_helpers::*;
 use bevy_td_sandbox::tower::TowerPlugin;
-use bevy_td_sandbox::tower::chain_lightning::components::{ChainCooldown, ChainLightning};
+use bevy_td_sandbox::tower::chain_lightning::components::{
+    ChainCooldown, ChainLightning, LightningArc,
+};
 use bevy_td_sandbox::tower::chain_lightning::systems::chain_lightning_fire;
 use bevy_td_sandbox::tower::components::*;
 use bevy_td_sandbox::tower::events::TowerWantsToFire;
@@ -70,7 +73,7 @@ use bevy_td_sandbox::tower::mortar::components::ReloadKind;
 use bevy_td_sandbox::tower::mortar::{MortarPlugin, MortarStats};
 use bevy_td_sandbox::tower::placement::{
     SelectedTower, SellText, confirm_tower_placement, handle_tower_selection, reset_tower_serials,
-    sell_tower, sell_towers_under_pile, spawn_preview, update_placing_tower,
+    sell_tower, sell_towers_under_pile, spawn_float_text, spawn_preview, update_placing_tower,
 };
 use bevy_td_sandbox::tower::scrap_gun::ScrapGunStats;
 use bevy_td_sandbox::tower::scrap_magnet::ScrapMagnetStats;
@@ -5937,4 +5940,167 @@ fn the_tallest_tower_panel_and_wave_preview_do_not_touch_at_1280x720() {
         preview_bottom - preview_top,
         panel_bottom - panel_top,
     );
+}
+
+// ---------------------------------------------------------------------------
+// The end of a wave: nothing it spawned stays on the field (#151)
+// ---------------------------------------------------------------------------
+
+/// The number of entities with the component `T`.
+fn count_with<T: Component>(app: &mut App) -> usize {
+    let world = app.world_mut();
+    world.query_filtered::<(), With<T>>().iter(world).count()
+}
+
+/// An app in a wave (`Playing`, `Defending`) with the projectile and
+/// particle plugins, where a turret fires through `default_fire_observer`.
+/// Each update runs exactly one fixed tick.
+fn wave_end_app() -> App {
+    let mut app = test_app();
+    app.init_state::<GameState>();
+    app.add_sub_state::<PlayPhase>();
+    app.add_plugins((ProjectilePlugin, ParticlesPlugin));
+    app.add_observer(default_fire_observer);
+    app.insert_resource(TimeUpdateStrategy::FixedTimesteps(1));
+    set_game_state(&mut app, GameState::Playing);
+    set_phase(&mut app, PlayPhase::Defending);
+    app
+}
+
+/// Fire a shot from a turret at the origin at an enemy 1,000 units above
+/// it, and fly it for a few ticks. Returns the shot and the enemy.
+fn shot_in_flight(app: &mut App) -> (Entity, Entity) {
+    let tower = TowerBuilder::turret().spawn(app);
+    let enemy = EnemyBuilder::new()
+        .health(50.0, 50.0)
+        .at(Vec3::new(0.0, 1000.0, 0.0))
+        .spawn(app);
+    fire(app, tower, enemy, 5.0);
+    let shot = single_with::<Projectile>(app);
+    for _ in 0..10 {
+        app.update();
+    }
+    let y = component::<Transform>(app, shot).translation.y;
+    assert!(0.0 < y && y < 900.0, "flying, far from its target: y = {y}");
+    assert!(count_with::<TrailParticle>(app) > 0, "with a trail");
+    (shot, enemy)
+}
+
+/// A shot only flies during a wave. One still in flight when the wave
+/// ends used to stay where it was, a yellow dot, until the next wave.
+#[test]
+fn regression_151_a_shot_in_flight_ends_with_the_wave() {
+    let mut app = wave_end_app();
+    let (shot, enemy) = shot_in_flight(&mut app);
+
+    set_phase(&mut app, PlayPhase::Building);
+
+    assert!(app.world().get_entity(shot).is_err(), "the shot stayed");
+    assert_eq!(count_with::<TrailParticle>(&mut app), 0, "its trail stayed");
+    assert!(
+        app.world().get_entity(enemy).is_ok(),
+        "the target is still there, so the shot did not end for want of one"
+    );
+}
+
+#[test]
+fn regression_151_a_shot_in_flight_ends_with_the_run() {
+    let mut app = wave_end_app();
+    let (shot, _) = shot_in_flight(&mut app);
+
+    set_game_state(&mut app, GameState::GameOver);
+
+    assert!(app.world().get_entity(shot).is_err(), "the shot stayed");
+    assert_eq!(count_with::<TrailParticle>(&mut app), 0, "its trail stayed");
+}
+
+/// Spawn the particles of a hit, a death and a scrap drop, as the
+/// observers of a wave do.
+fn spawn_wave_particles(app: &mut App) {
+    use bevy_td_sandbox::particles::systems::{
+        spawn_death_particles, spawn_impact_particles, spawn_scrap_sparkle,
+    };
+
+    app.world_mut()
+        .run_system_once(|mut commands: Commands| {
+            let mut rng = rand::rng();
+            spawn_impact_particles(&mut commands, Vec2::ZERO, Color::WHITE, &mut rng);
+            spawn_death_particles(&mut commands, Vec2::ZERO, Color::WHITE, &mut rng);
+            spawn_scrap_sparkle(&mut commands, Vec2::ZERO, &mut rng);
+        })
+        .unwrap();
+}
+
+/// The number of impact, death and sparkle particles.
+fn particle_count(app: &mut App) -> usize {
+    use bevy_td_sandbox::particles::components::{DeathParticle, ImpactParticle, SparkleParticle};
+
+    count_with::<ImpactParticle>(app)
+        + count_with::<DeathParticle>(app)
+        + count_with::<SparkleParticle>(app)
+}
+
+/// Particles fade on their own timers, which still run in Building.
+#[test]
+fn wave_particles_fade_out_after_the_wave() {
+    let mut app = wave_end_app();
+    spawn_wave_particles(&mut app);
+
+    set_phase(&mut app, PlayPhase::Building);
+    assert!(particle_count(&mut app) > 0, "they finish their fade");
+
+    // 40 ticks of 1/64 s: longer than the longest particle, 0.4 s.
+    for _ in 0..40 {
+        app.update();
+    }
+    assert_eq!(particle_count(&mut app), 0);
+}
+
+/// Their timers stop when the run ends: a particle used to freeze behind
+/// the end screen, and show at the start of the next run.
+#[test]
+fn regression_151_wave_particles_end_with_the_run() {
+    let mut app = wave_end_app();
+    spawn_wave_particles(&mut app);
+
+    set_game_state(&mut app, GameState::GameOver);
+
+    assert_eq!(particle_count(&mut app), 0, "particles stayed");
+}
+
+#[test]
+fn regression_151_a_lightning_arc_ends_with_the_run() {
+    let mut app = chain_lightning_app();
+    app.init_state::<GameState>();
+    app.add_sub_state::<PlayPhase>();
+    set_game_state(&mut app, GameState::Playing);
+    set_phase(&mut app, PlayPhase::Defending);
+    EnemyBuilder::new()
+        .health(100.0, 100.0)
+        .with_sprite()
+        .at(Vec3::new(30.0, 0.0, 0.0))
+        .spawn(&mut app);
+    app.update();
+    assert_eq!(count_with::<LightningArc>(&mut app), 1, "one hop, one arc");
+
+    set_game_state(&mut app, GameState::GameOver);
+
+    assert_eq!(count_with::<LightningArc>(&mut app), 0, "the arc stayed");
+}
+
+/// A floating text (a sale, an upgrade, a repair) can also be alive when
+/// a wave ends the run.
+#[test]
+fn regression_151_a_float_text_ends_with_the_run() {
+    let mut app = wave_end_app();
+    app.world_mut()
+        .run_system_once(|mut commands: Commands| {
+            spawn_float_text(&mut commands, "+6".into(), Color::WHITE, Vec2::ZERO);
+        })
+        .unwrap();
+    assert_eq!(sell_texts(&mut app), ["+6"]);
+
+    set_game_state(&mut app, GameState::GameOver);
+
+    assert!(sell_texts(&mut app).is_empty(), "the text stayed");
 }

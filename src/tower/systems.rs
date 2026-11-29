@@ -12,6 +12,7 @@ use crate::grid::systems::grid_to_world_cfg;
 use crate::pile::resources::{PileGrowth, PileScrap, PileState};
 use crate::projectile::components::{AoEPayload, Projectile, TrailEmitter};
 use crate::records::{Collector, DamageSource, ScrapCollected};
+use crate::states::PlayPhase;
 use crate::stats::resources::RunStats;
 use crate::stats::towers::TowerRecords;
 
@@ -184,7 +185,8 @@ pub(crate) fn magnetic_pull(
 
 /// Spawn a projectile from `tower_tf` toward `target`. `source` names the
 /// firing tower; the projectile keeps it after the tower is gone. `aoe` is
-/// the blast it carries, if any.
+/// the blast it carries, if any. It flies only during a wave, and ends with
+/// the wave at the latest.
 pub(crate) fn spawn_projectile(
     commands: &mut Commands,
     visuals: &ProjectileVisuals,
@@ -211,6 +213,7 @@ pub(crate) fn spawn_projectile(
             particle_size: visuals.particle_size,
             particle_lifetime: visuals.particle_lifetime,
         },
+        DespawnOnExit(PlayPhase::Defending),
     ));
 
     if let Some(aoe) = aoe {

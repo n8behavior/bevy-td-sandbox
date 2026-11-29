@@ -389,6 +389,25 @@ pub struct SellText {
     pub timer: Timer,
 }
 
+/// Spawn a floating `text` at `pos`, after a sale, an upgrade or a repair.
+/// `animate_sell_text` fades it in every phase of `Playing`; one alive when
+/// the run ends goes with it.
+pub fn spawn_float_text(commands: &mut Commands, text: String, color: Color, pos: Vec2) {
+    commands.spawn((
+        Text2d::new(text),
+        TextFont {
+            font_size: FontSize::Px(14.0),
+            ..default()
+        },
+        TextColor(color),
+        Transform::from_translation(pos.extend(10.0)),
+        SellText {
+            timer: Timer::from_seconds(0.8, TimerMode::Once),
+        },
+        DespawnOnExit(GameState::Playing),
+    ));
+}
+
 /// What selling a tower takes. Right-click sales ([`sell_tower`]) and the
 /// pile growing over a tower ([`sell_towers_under_pile`]) both sell with it.
 #[derive(SystemParam)]
@@ -457,19 +476,12 @@ impl TowerSales<'_, '_> {
         self.commands.entity(tower).despawn();
         self.commands.trigger(GridChanged);
 
-        // Spawn floating refund text.
-        self.commands.spawn((
-            Text2d::new(format!("+{refund}")),
-            TextFont {
-                font_size: FontSize::Px(14.0),
-                ..default()
-            },
-            TextColor(Color::srgb(0.9, 0.8, 0.2)),
-            Transform::from_translation(tower_world_pos.extend(10.0)),
-            SellText {
-                timer: Timer::from_seconds(0.8, TimerMode::Once),
-            },
-        ));
+        spawn_float_text(
+            &mut self.commands,
+            format!("+{refund}"),
+            Color::srgb(0.9, 0.8, 0.2),
+            tower_world_pos,
+        );
     }
 }
 

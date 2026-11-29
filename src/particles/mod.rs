@@ -3,6 +3,9 @@
 //! **Lifecycle:** Other modules call spawn helpers (e.g. [`systems::spawn_impact_particles`])
 //! to create particle entities. Per-frame animation systems tick each particle's timer,
 //! update position/alpha/scale, and despawn the entity when the timer finishes.
+//! The timers run in every phase of `GameState::Playing`, and stop with it, so
+//! each particle also has `DespawnOnExit(GameState::Playing)`: one alive when
+//! the run ends would otherwise freeze, and show at the start of the next run.
 
 pub mod components;
 pub mod systems;
