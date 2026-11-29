@@ -1,8 +1,8 @@
 //! Enemy module: lifecycle, capability components, and per-type plugins.
 //!
 //! Each enemy type lives in its own subdirectory (`shambler/`, `runner/`,
-//! `brute/`, `boss/`), with its tuning numbers in `stats.ron` there (see
-//! `crate::tuning`), and registers an `EnemyBlueprint` via
+//! `brute/`, `boss/`, `raider/`), with its tuning numbers in `stats.ron`
+//! there (see `crate::tuning`), and registers an `EnemyBlueprint` via
 //! its plugin during `Startup`. Wave/endless code looks up blueprints by
 //! name (`registry.lookup("Shambler")`) and calls
 //! `spawn::spawn_from_blueprint` — adding a new enemy type is creating a
@@ -11,7 +11,7 @@
 //! Shared scaffolding (movement, slow pipeline, animations, death
 //! detection, default lifecycle observers, capability systems) lives in
 //! `systems.rs`. Universal capabilities (`Regeneration`, `Armor`,
-//! `SplitsOnDeath`, `StealsScrap`, `AttacksTowers`) live in
+//! `SplitsOnDeath`, `StealsScrap`, `AttacksTowers`, `Engaged`) live in
 //! `components.rs` so any blueprint can opt in.
 //!
 //! All enemy damage goes through `damage::damage_enemy`. Every system that
@@ -23,6 +23,7 @@ pub mod brute;
 pub mod components;
 pub mod damage;
 pub mod events;
+pub mod raider;
 pub mod runner;
 pub mod shambler;
 pub mod spawn;
@@ -48,6 +49,7 @@ impl Plugin for EnemyPlugin {
                 runner::RunnerPlugin,
                 brute::BrutePlugin,
                 boss::BossPlugin,
+                raider::RaiderPlugin,
             ))
             .add_systems(
                 FixedUpdate,

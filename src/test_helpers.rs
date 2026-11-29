@@ -16,8 +16,10 @@ use crate::common::shapes::{Shape, ShapeImages, ShapesPlugin};
 use crate::enemy::boss::BossPlugin;
 use crate::enemy::brute::BrutePlugin;
 use crate::enemy::components::{
-    Armor, Enemy, EnemyName, EnemyRegistry, EnemyState, Health, LootValue, MoveSpeed,
+    Armor, AttacksTowers, Enemy, EnemyName, EnemyRegistry, EnemyState, Health, LootValue, MoveSpeed,
 };
+use crate::enemy::raider::components::{Raider, RaiderTarget};
+use crate::enemy::raider::{RaiderPlugin, RaiderStats};
 use crate::enemy::runner::RunnerPlugin;
 use crate::enemy::shambler::ShamblerPlugin;
 use crate::enemy::spawn::spawn_from_blueprint;
@@ -117,7 +119,7 @@ pub fn insert_tower_rules(app: &mut App) {
     app.insert_resource(Tuned(tower_rules()));
 }
 
-/// Headless app with the four enemy types and wave scaling, for spawn
+/// Headless app with the five enemy types and wave scaling, for spawn
 /// tests. Built on [`test_app_with_assets`]: each type loads its
 /// `stats.ron` through the asset server.
 pub fn enemy_app() -> App {
@@ -125,7 +127,13 @@ pub fn enemy_app() -> App {
     app.init_resource::<EnemyRegistry>()
         .add_observer(scale_health_on_spawn)
         .add_observer(scale_speed_on_spawn)
-        .add_plugins((ShamblerPlugin, RunnerPlugin, BrutePlugin, BossPlugin));
+        .add_plugins((
+            ShamblerPlugin,
+            RunnerPlugin,
+            BrutePlugin,
+            BossPlugin,
+            RaiderPlugin,
+        ));
     spawn_test_grid(&mut app, CHUNK_SIZE, CHUNK_SIZE);
     app.update(); // Startup: each type registers its blueprint.
     app
@@ -577,7 +585,8 @@ impl TowerBuilder {
 
 /// Builder for enemy entities in tests.
 ///
-/// Spawns with `Enemy` and `EnemyState::Approaching` (the default state).
+/// Spawns with `Enemy` and `EnemyState::Approaching` (the default state),
+/// or as a hunting Raider without `EnemyState` (`.raider()`).
 /// All other components are optional and added via method chaining.
 ///
 /// # Minimal spawn
@@ -604,6 +613,7 @@ pub struct EnemyBuilder {
     name: Option<&'static str>,
     armor: Option<f32>,
     sprite: bool,
+    raider: bool,
 }
 
 impl Default for EnemyBuilder {
@@ -626,6 +636,7 @@ impl EnemyBuilder {
             name: None,
             armor: None,
             sprite: false,
+            raider: false,
         }
     }
 
@@ -689,9 +700,33 @@ impl EnemyBuilder {
         self
     }
 
+    /// Make it a Raider that hunts towers, as a Raider spawns: `Raider`, no
+    /// target yet, the `AttacksTowers` of `enemy/raider/stats.ron`, the name
+    /// "Raider", and no `EnemyState`.
+    pub fn raider(mut self) -> Self {
+        self.raider = true;
+        self.name = Some("Raider");
+        self
+    }
+
     /// Spawn the enemy entity and return its [`Entity`].
     pub fn spawn(self, app: &mut App) -> Entity {
-        let mut entity = app.world_mut().spawn((Enemy, EnemyState::Approaching));
+        let mut entity = app.world_mut().spawn(Enemy);
+        if self.raider {
+            let stats: RaiderStats =
+                parse(include_bytes!("enemy/raider/stats.ron")).expect("the Raider file is valid");
+            entity.insert((
+                Raider,
+                RaiderTarget::default(),
+                AttacksTowers {
+                    cooldown: Timer::from_seconds(stats.attack.cooldown, TimerMode::Once),
+                    damage: stats.attack.damage,
+                    range: stats.attack.range,
+                },
+            ));
+        } else {
+            entity.insert(EnemyState::Approaching);
+        }
         if let Some(pos) = self.pos {
             entity.insert(Transform::from_translation(pos));
         }

@@ -37,6 +37,12 @@ const BRUTE_MAX_CHANCE: f32 = 0.25;
 const BRUTE_RAMP_SECS: f32 = 600.0;
 const BRUTE_RAMP_AMOUNT: f32 = 0.10;
 
+const RAIDER_UNLOCK_SECS: f32 = 240.0;
+const RAIDER_BASE_CHANCE: f32 = 0.10;
+const RAIDER_MAX_CHANCE: f32 = 0.15;
+const RAIDER_RAMP_SECS: f32 = 600.0;
+const RAIDER_RAMP_AMOUNT: f32 = 0.05;
+
 const BOSS_UNLOCK_SECS: f32 = 300.0;
 const BOSS_BASE_CHANCE: f32 = 0.02;
 const BOSS_CHANCE_PER_MINUTE: f32 = 0.005;
@@ -183,6 +189,15 @@ pub fn brute_chance(elapsed: f32) -> f32 {
         .min(BRUTE_MAX_CHANCE)
 }
 
+/// Probability of spawning a Raider at the given elapsed time.
+pub fn raider_chance(elapsed: f32) -> f32 {
+    if elapsed < RAIDER_UNLOCK_SECS {
+        return 0.0;
+    }
+    (RAIDER_BASE_CHANCE + (elapsed - RAIDER_UNLOCK_SECS) / RAIDER_RAMP_SECS * RAIDER_RAMP_AMOUNT)
+        .min(RAIDER_MAX_CHANCE)
+}
+
 /// Probability of spawning a Boss at the given elapsed time.
 pub fn boss_chance(elapsed: f32) -> f32 {
     if elapsed < BOSS_UNLOCK_SECS {
@@ -193,9 +208,9 @@ pub fn boss_chance(elapsed: f32) -> f32 {
 
 /// Pick an enemy blueprint name based on elapsed time.
 ///
-/// Thresholds are evaluated top-down — **Boss → Brute → Runner → Shambler**.
-/// Each tier rolls against its time-dependent probability; the first hit
-/// wins. If nothing hits, a Shambler is returned as the default.
+/// Thresholds are evaluated top-down — **Boss → Brute → Raider → Runner →
+/// Shambler**. Each tier rolls against its time-dependent probability; the
+/// first hit wins. If nothing hits, a Shambler is returned as the default.
 pub fn pick_enemy_type(elapsed: f32, rng: &mut impl Rng) -> &'static str {
     let bc = boss_chance(elapsed);
     if bc > 0.0 && rng.random_range(0.0..1.0) < bc {
@@ -205,6 +220,11 @@ pub fn pick_enemy_type(elapsed: f32, rng: &mut impl Rng) -> &'static str {
     let brc = brute_chance(elapsed);
     if brc > 0.0 && rng.random_range(0.0..1.0) < brc {
         return "Brute";
+    }
+
+    let rac = raider_chance(elapsed);
+    if rac > 0.0 && rng.random_range(0.0..1.0) < rac {
+        return "Raider";
     }
 
     let rc = runner_chance(elapsed);
@@ -336,6 +356,26 @@ mod tests {
     }
 
     #[test]
+    fn raider_chance_zero_before_unlock() {
+        assert!((raider_chance(239.9)).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn raider_chance_at_unlock() {
+        assert!((raider_chance(240.0) - 0.10).abs() < 0.001);
+    }
+
+    #[test]
+    fn raider_chance_ramps_and_never_exceeds_its_cap() {
+        assert!(raider_chance(540.0) > raider_chance(240.0));
+        for secs in (240..=20_000).step_by(10) {
+            let chance = raider_chance(secs as f32);
+            assert!(chance <= 0.15 + f32::EPSILON, "{chance} at {secs} s");
+        }
+        assert!((raider_chance(10_000.0) - RAIDER_MAX_CHANCE).abs() < f32::EPSILON);
+    }
+
+    #[test]
     fn boss_chance_zero_before_unlock() {
         assert!((boss_chance(299.9)).abs() < f32::EPSILON);
     }
@@ -408,5 +448,25 @@ mod tests {
     #[test]
     fn brute_takes_priority_over_runner() {
         assert_eq!(pick_enemy_type(150.0, &mut always_hit_rng()), "Brute");
+    }
+
+    /// Misses its first roll, and hits each roll after it.
+    fn miss_then_hit_rng() -> MockRng {
+        MockRng::new(u64::MAX, 1)
+    }
+
+    #[test]
+    fn at_240s_raider_when_the_brute_misses() {
+        assert_eq!(pick_enemy_type(240.0, &mut miss_then_hit_rng()), "Raider");
+    }
+
+    #[test]
+    fn at_239s_no_raider() {
+        assert_eq!(pick_enemy_type(239.9, &mut miss_then_hit_rng()), "Runner");
+    }
+
+    #[test]
+    fn brute_takes_priority_over_raider() {
+        assert_eq!(pick_enemy_type(240.0, &mut always_hit_rng()), "Brute");
     }
 }

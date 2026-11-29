@@ -46,6 +46,8 @@ pub enum Shape {
     Triangle,
     /// Boss: unique and spiky.
     Star,
+    /// Raider: a claw, open forward, where it walks to the tower it hunts.
+    Crescent,
 }
 
 /// Inner radius of [`Shape::Ring`] (the outer radius is 0.5).
@@ -61,6 +63,10 @@ const STAR_INNER: f32 = 0.22;
 /// [`Shape::Hexagon`]: the distance from the center to each side, for a
 /// hexagon whose corners are 0.5 from the center.
 const HEXAGON_APOTHEM: f32 = 0.433;
+/// [`Shape::Crescent`]: the center and the radius of the disc cut out of
+/// its front.
+const CRESCENT_CUT: Vec2 = Vec2::new(0.3, 0.0);
+const CRESCENT_CUT_RADIUS: f32 = 0.38;
 
 /// [`Shape::Arrowhead`]: the tip, a back corner, the notch, the other back
 /// corner.
@@ -84,7 +90,7 @@ const SUPERSAMPLES: u32 = 4;
 
 impl Shape {
     /// Every shape, each once.
-    pub const ALL: [Shape; 11] = [
+    pub const ALL: [Shape; 12] = [
         Shape::Square,
         Shape::Ring,
         Shape::Plus,
@@ -96,6 +102,7 @@ impl Shape {
         Shape::Arrowhead,
         Shape::Triangle,
         Shape::Star,
+        Shape::Crescent,
     ];
 
     /// Whether the point `p` of the unit square is inside the shape. The
@@ -126,6 +133,7 @@ impl Shape {
             Shape::Arrowhead => in_polygon(p, &ARROWHEAD),
             Shape::Triangle => in_polygon(p, &TRIANGLE),
             Shape::Star => in_polygon(p, &star()),
+            Shape::Crescent => r <= 0.5 && p.distance(CRESCENT_CUT) > CRESCENT_CUT_RADIUS,
         }
     }
 
@@ -374,7 +382,7 @@ mod tests {
             .iter()
             .map(|b| (b.name, b.shape));
         let types: Vec<_> = tower_shapes.chain(enemy_shapes).collect();
-        assert_eq!(types.len(), 7 + 4, "7 towers and 4 enemies: {types:?}");
+        assert_eq!(types.len(), 7 + 5, "7 towers and 5 enemies: {types:?}");
 
         let mut owners = HashMap::new();
         for (name, shape) in types {
@@ -393,6 +401,16 @@ mod tests {
         // The notch: the arrowhead is open at the back center, the wedge is not.
         assert!(!Shape::Arrowhead.contains(Vec2::new(-0.4, 0.0)));
         assert!(Shape::Triangle.contains(Vec2::new(-0.4, 0.0)));
+    }
+
+    #[test]
+    fn crescent_is_open_forward() {
+        assert!(Shape::Crescent.contains(Vec2::new(-0.4, 0.0)), "its back");
+        assert!(!Shape::Crescent.contains(Vec2::new(0.4, 0.0)), "its mouth");
+        assert!(!Shape::Crescent.contains(Vec2::ZERO), "its mouth");
+        for horn in [Vec2::new(0.2, 0.4), Vec2::new(0.2, -0.4)] {
+            assert!(Shape::Crescent.contains(horn), "a horn at {horn}");
+        }
     }
 
     #[test]

@@ -245,6 +245,7 @@ mod tests {
     fn no_pathing<'w, 's>() -> PathingItem<'w, 's> {
         PathingItem {
             failed: false,
+            engaged: false,
             pathfind: None,
             path: None,
             next_pos: None,

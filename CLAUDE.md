@@ -403,7 +403,9 @@ there are any, and `debug` lines per enemy kind. The summary goes into
 one, at its end.
 
 - There is one stuck rule: `pathfinding::systems::stuck_reason`. Diagnostics,
-  `check_stuck_enemies` and dev mode's Show pathing all call it.
+  `check_stuck_enemies` and dev mode's Show pathing all call it. An enemy
+  that stands still on purpose (a Raider in range of its target) carries
+  `enemy::components::Engaged`, and the rule never counts it as stuck.
 - `diagnostics::LastStep` is each enemy's cell and the time it entered it.
   Read it for "how long has this enemy stood still"; don't keep another
   copy.

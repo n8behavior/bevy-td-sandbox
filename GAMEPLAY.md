@@ -63,6 +63,7 @@ Each tower and enemy type has its own shape, so you can tell them apart at a gla
 | **Runner** | Arrowhead, pointing where it runs |
 | **Brute** | Wedge (a triangle), pointing where it walks |
 | **Boss** | Star |
+| **Raider** | Crescent, open toward where it walks |
 
 - Every projectile is round. An Explosive shot is larger than a Scrap Gun shot, and a Railgun shot is a long ellipse that flies lengthwise.
 - Scrap drops are small gold squares.
@@ -153,7 +154,7 @@ Reload upgrade costs are included in the sell refund calculation too.
 
 Enemies can wreck your towers. Every tower except the Tar Pit has hit points: **3x its base cost** (a Scrap Gun has 150 HP, a Mortar 600). Stat upgrades raise max HP (see above). The Tar Pit has no HP, so nothing can damage it.
 
-**Brutes** hit the nearest tower within 30 units for **20 damage every 1.5s**.
+**Brutes** hit the nearest tower within 30 units for **20 damage every 1.5s**. **Raiders** hit it for **25 damage every 1.125s**, also within 30 units.
 
 A damaged tower works less well — its shots hit for less (the blast of an AOE shot too), it fires slower, and its slow is weaker:
 
@@ -199,8 +200,11 @@ For **Chain Lightning**, the targeting mode determines which enemy gets hit firs
 | **Shambler** | 50 | 40 | 10 | Wave 1+ |
 | **Runner** | 30 | 80 | 15 | Wave 3+ |
 | **Brute** | 150 | 25 | 30 | Wave 6+ |
+| **Raider** | 80 | 55 | 25 | Wave 8+ |
 
 **Brutes** attack towers on their way to the pile (see [Tower Health and Repair](#tower-health-and-repair)).
+
+**Raiders** hunt your towers instead of the pile. A Raider walks to the nearest working tower that it can reach (never a Tar Pit, which has no HP), stops beside it, and hits it until it is rubble, then goes for the next one. On its way it also hits the towers it passes, as a Brute does. It picks again when you place or sell a tower, so a new tower closer to it draws it off. When no tower is left that it can reach, it goes for the pile instead: it steals scrap and runs like the others. Waves from 8 on bring 2 Raiders, rising to 5 by wave 19. Keep scrap for repairs (**R**).
 
 Enemies get tougher each wave: **+15% HP** and **+5% speed** per wave. Spawn rate also increases — starting at 1.5s between spawns and dropping by 0.05s each wave, down to 0.6s by wave 19. Boss waves use a 1.0s interval.
 
@@ -294,6 +298,7 @@ Enemy types escalate over time:
 | **0:00+** | Shamblers only |
 | **1:00+** | Runners mix in (~30%) |
 | **2:30+** | Brutes mix in (~15%) |
+| **4:00+** | Raiders mix in (~10%, rising to 15%), hunting your towers |
 | **5:00+** | Bosses appear (rare, with all three traits) |
 
 Stats scale with elapsed time: every 30 seconds of survival counts as one wave, so enemies gain **+15% HP** and **+5% speed** per 30 seconds — the same per-wave curve as Classic.
@@ -314,8 +319,8 @@ Press **Space** to return to the main menu.
 
 The game provides audio and visual cues for key events:
 
-**Sound Effects** — Each tower that fires (Scrap Gun, Explosive, Railgun, Chain Lightning, Mortar) has a distinct firing sound; the aura towers (Tar Pit, Magnet) are silent. Enemy deaths, scrap drops, and scrap collection all have audio cues, and so do Brute attacks on towers, destroyed towers, and repairs. In Classic only, boss spawns are announced with a low rumble. Waves start with an alert tone, and a Classic run ends with a defeat sting or a victory sound.
+**Sound Effects** — Each tower that fires (Scrap Gun, Explosive, Railgun, Chain Lightning, Mortar) has a distinct firing sound; the aura towers (Tar Pit, Magnet) are silent. Enemy deaths, scrap drops, and scrap collection all have audio cues, and so do Brute and Raider attacks on towers, destroyed towers, and repairs. In Classic only, boss spawns are announced with a low rumble. Waves start with an alert tone, and a Classic run ends with a defeat sting or a victory sound.
 
-**Screen Shake** — Every blast hit (Explosive, Mortar) causes a brief camera shake. Boss deaths trigger a stronger, longer shake.
+**Screen Shake** — Every blast hit (Explosive, Mortar) causes a brief camera shake. Boss deaths trigger a stronger, longer shake, and Raider deaths a small one.
 
 **Particle Effects** — Projectile impacts produce a burst of small sparks at the hit position. Enemy deaths emit a color-matched particle burst. Scrap drops are accompanied by a sparkle effect.
