@@ -382,6 +382,9 @@ pub fn reset_tower_serials(mut serials: ResMut<TowerSerials>) {
 // Sell towers
 // ---------------------------------------------------------------------------
 
+/// Color of the floating refund over a sold tower.
+pub const SELL_TEXT_COLOR: Color = Color::srgb(0.9, 0.8, 0.2);
+
 /// Floating text that rises and fades after selling or upgrading a tower.
 #[derive(Component)]
 pub struct SellText {
@@ -481,7 +484,7 @@ impl TowerSales<'_, '_> {
         spawn_float_text(
             &mut self.commands,
             format!("+{refund}"),
-            Color::srgb(0.9, 0.8, 0.2),
+            SELL_TEXT_COLOR,
             tower_world_pos,
         );
     }
@@ -539,7 +542,8 @@ pub fn sell_towers_under_pile(
     }
 }
 
-/// Animate sell text: rise upward, fade out, then despawn.
+/// Animate the floating texts: rise upward, fade out in the color each one
+/// spawned with, then despawn.
 pub fn animate_sell_text(
     mut commands: Commands,
     time: Res<Time>,
@@ -553,7 +557,7 @@ pub fn animate_sell_text(
         transform.translation.y += 30.0 * time.delta_secs();
 
         // Fade out.
-        color.0 = Color::srgba(0.9, 0.8, 0.2, 1.0 - progress);
+        color.0.set_alpha(1.0 - progress);
 
         if sell.timer.is_finished() {
             commands.entity(entity).despawn();

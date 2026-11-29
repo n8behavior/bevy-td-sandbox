@@ -665,6 +665,9 @@ pub fn sync_collector_on_upgrade(
     }
 }
 
+/// Color of the floating "Repaired!" over a repaired tower.
+pub const REPAIR_TEXT_COLOR: Color = Color::srgb(0.3, 0.9, 0.3);
+
 /// Press R to repair the inspected damaged tower. No gameplay record
 /// carries the cost, so it adds it to the tower's `TowerRecords` entry.
 #[allow(clippy::type_complexity)]
@@ -761,7 +764,7 @@ pub fn apply_repair(
     spawn_float_text(
         &mut commands,
         "Repaired!".into(),
-        Color::srgb(0.3, 0.9, 0.3),
+        REPAIR_TEXT_COLOR,
         transform.translation.truncate(),
     );
 }

@@ -75,3 +75,28 @@ pub fn spawn_from_blueprint(
 pub fn random_jitter<R: Rng>(rng: &mut R) -> Vec2 {
     random_cell_jitter(rng)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_helpers::{enemy_app, spawn_enemy, test_grid_config};
+
+    /// The enemy of `spawn_enemy` walks to a cell of the grid, as the enemy
+    /// of a wave does, so bevy_northstar finds it a path. Its goal used to
+    /// be (1, 1, 1), off the 2D grid, where it never got one (#159).
+    #[test]
+    fn a_test_enemy_gets_a_path_to_the_pile() {
+        let mut app = enemy_app();
+        app.add_plugins(NorthstarPlugin::<OrdinalNeighborhood>::default());
+        let enemy = spawn_enemy(&mut app, "Shambler", 1);
+        let goal = app.world().get::<Pathfind>(enemy).unwrap().goal;
+        assert_eq!(goal, test_grid_config().center(), "the pile's center cell");
+
+        app.update();
+
+        let enemy = app.world().entity(enemy);
+        assert!(!enemy.contains::<PathfindingFailed>(), "no path to {goal}");
+        let path = enemy.get::<Path>().expect("the enemy has a path");
+        assert_eq!(path.path().last(), Some(&goal), "the path ends at the goal");
+    }
+}

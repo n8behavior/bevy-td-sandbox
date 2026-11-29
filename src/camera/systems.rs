@@ -148,6 +148,13 @@ pub fn compute_shake_offset(intensity: f32, rng: &mut impl Rng) -> Vec3 {
     )
 }
 
+/// Stop a shake left from the last run when a run starts. Its offset was on
+/// the last run's camera, which went with that run: undone on the new
+/// camera, it would leave that camera off its rest position.
+pub fn reset_screen_shake(mut shake: ResMut<ScreenShake>) {
+    *shake = ScreenShake::default();
+}
+
 /// Apply random offset to camera while shake is active.
 pub fn apply_screen_shake(
     mut shake: ResMut<ScreenShake>,
