@@ -20,7 +20,7 @@ use crate::ui::tower_menu::UNAFFORDABLE_COLOR;
 use super::chain_lightning::components::ChainLightning;
 use super::components::*;
 use super::events::TowerRepaired;
-use super::placement::{SelectedTower, SellText};
+use super::placement::{SelectedTower, spawn_float_text};
 use super::targeting::TargetingButton;
 use super::tuning::{TowerRules, TowerTypeRules};
 
@@ -200,19 +200,12 @@ pub fn apply_track_upgrade<K: UpgradeKind>(
 
     writer.write(UpgradeApplied::<K>::new(tower_entity, old_tier, new_tier));
 
-    let pos = transform.translation.truncate();
-    commands.spawn((
-        Text2d::new(K::float_text(new_tier)),
-        TextFont {
-            font_size: FontSize::Px(14.0),
-            ..default()
-        },
-        TextColor(K::FLOAT_COLOR),
-        Transform::from_translation(pos.extend(10.0)),
-        SellText {
-            timer: Timer::from_seconds(0.8, TimerMode::Once),
-        },
-    ));
+    spawn_float_text(
+        &mut commands,
+        K::float_text(new_tier),
+        K::FLOAT_COLOR,
+        transform.translation.truncate(),
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -763,19 +756,12 @@ pub fn apply_repair(
 
     commands.trigger(PlaySound(GameSound::TowerRepaired));
 
-    let pos = transform.translation.truncate();
-    commands.spawn((
-        Text2d::new("Repaired!"),
-        TextFont {
-            font_size: FontSize::Px(14.0),
-            ..default()
-        },
-        TextColor(Color::srgb(0.3, 0.9, 0.3)),
-        Transform::from_translation(pos.extend(10.0)),
-        SellText {
-            timer: Timer::from_seconds(0.8, TimerMode::Once),
-        },
-    ));
+    spawn_float_text(
+        &mut commands,
+        "Repaired!".into(),
+        Color::srgb(0.3, 0.9, 0.3),
+        transform.translation.truncate(),
+    );
 }
 
 /// Animate the upgrade flash: hold white, then restore target color.

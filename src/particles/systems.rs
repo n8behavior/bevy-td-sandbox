@@ -1,6 +1,8 @@
 use bevy::prelude::*;
 use rand::{Rng, RngExt};
 
+use crate::states::GameState;
+
 use super::components::*;
 
 // ---------------------------------------------------------------------------
@@ -93,6 +95,7 @@ pub fn spawn_impact_particles(
                 Vec2::splat(IMPACT_SPRITE_SIZE),
             ),
             Transform::from_translation(position.extend(PARTICLE_Z)),
+            DespawnOnExit(GameState::Playing),
         ));
     }
 }
@@ -114,6 +117,7 @@ pub fn spawn_scrap_sparkle(commands: &mut Commands, position: Vec2, rng: &mut im
                 Vec2::splat(SPARKLE_SPRITE_SIZE),
             ),
             Transform::from_translation((position + offset).extend(PARTICLE_Z)),
+            DespawnOnExit(GameState::Playing),
         ));
     }
 }
@@ -138,6 +142,7 @@ pub fn spawn_death_particles(
                 Vec2::splat(DEATH_SPRITE_SIZE),
             ),
             Transform::from_translation(position.extend(PARTICLE_Z)),
+            DespawnOnExit(GameState::Playing),
         ));
     }
 }

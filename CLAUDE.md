@@ -106,6 +106,14 @@ commands.spawn((
 target equals the current state. Use `set_if_different()` to skip that
 (the 0.19 name `set_if_neq` no longer exists).
 
+An entity that a system moves or fades takes the `DespawnOnExit` of the
+state that system runs in, or it freezes when that state ends (#151). A shot
+flies only in `PlayPhase::Defending`: `DespawnOnExit(PlayPhase::Defending)`.
+Particles, arcs, floating texts and a dying enemy fade in all of
+`GameState::Playing`: `DespawnOnExit(GameState::Playing)`, which
+`spawn_from_blueprint` gives every enemy. Leaving `Playing` also exits
+`Defending`.
+
 ### Events vs Messages
 
 Both exist with different purposes:

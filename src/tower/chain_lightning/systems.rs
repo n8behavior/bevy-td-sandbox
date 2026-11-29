@@ -11,6 +11,7 @@ use crate::enemy::systems::start_damage_flash;
 use crate::grid::systems::grid_to_world_cfg;
 use crate::pile::resources::PileState;
 use crate::records::{DamageDealt, DamageSource};
+use crate::states::GameState;
 
 use super::ChainLightningStats;
 use super::components::{ChainCooldown, ChainLightning, LightningArc};
@@ -171,6 +172,8 @@ pub fn chain_lightning_fire(
     }
 }
 
+/// Spawn an arc from `from` to `to`. `animate_lightning_arcs` fades it in
+/// every phase of `Playing`; one alive when the run ends goes with it.
 fn spawn_lightning_arc(commands: &mut Commands, from: Vec2, to: Vec2, color: Color) {
     let midpoint = (from + to) / 2.0;
     let diff = to - from;
@@ -185,6 +188,7 @@ fn spawn_lightning_arc(commands: &mut Commands, from: Vec2, to: Vec2, color: Col
         Transform::from_translation(midpoint.extend(5.0))
             .with_rotation(Quat::from_rotation_z(angle))
             .with_scale(Vec3::new(distance, 1.0, 1.0)),
+        DespawnOnExit(GameState::Playing),
     ));
 }
 
