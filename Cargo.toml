@@ -1,6 +1,6 @@
 [package]
 name = "bevy-td-sandbox"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 
 # src/main.rs has no tests: skip its empty unit-test binary, which links all
