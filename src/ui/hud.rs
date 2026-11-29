@@ -320,9 +320,14 @@ pub(crate) fn format_wave_text_classic(current_wave: u32, total_waves: usize) ->
 
 /// Formats the elapsed-time display for Endless mode (e.g. `"Time: 01:05"`).
 pub(crate) fn format_wave_text_endless(elapsed_time: f32) -> String {
-    let mins = (elapsed_time / 60.0) as u32;
-    let secs = (elapsed_time % 60.0) as u32;
-    format!("Time: {mins:02}:{secs:02}")
+    format!("Time: {}", format_clock(elapsed_time))
+}
+
+/// Formats seconds as the run clock of the HUD, `mm:ss` (e.g. `"01:05"`).
+pub(crate) fn format_clock(secs: f32) -> String {
+    let mins = (secs / 60.0) as u32;
+    let secs = (secs % 60.0) as u32;
+    format!("{mins:02}:{secs:02}")
 }
 
 /// Returns the phase label and color for Classic mode.

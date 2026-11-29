@@ -1,26 +1,310 @@
-//! Per-run statistics: kill counters, survival time, and scrap/tower tracking.
+//! Per-run statistics: run totals in [`resources::RunStats`], and what each
+//! placed tower did in [`towers::TowerRecords`].
 //!
-//! [`systems::init_stats`] inserts a zeroed [`resources::RunStats`] on
-//! `OnEnter(Playing)`.  [`systems::on_enemy_died_stats`] observes
-//! [`EnemyDied`](crate::enemy::systems::EnemyDied) to increment per-type kill
-//! counters, and [`systems::track_survival_time`] updates elapsed time each
-//! frame.
+//! [`systems::init_stats`] inserts a zeroed `RunStats` and an empty
+//! `TowerRecords` on `OnEnter(Playing)`. [`systems::on_enemy_died_stats`]
+//! observes [`EnemyDied`](crate::enemy::events::EnemyDied) to increment
+//! per-type kill counters, and [`systems::track_survival_time`] updates
+//! elapsed time each frame.
+//!
+//! A tower's record starts with its `TowerPlaced` and outlives the tower.
+//! [`systems::count_tower_records`] counts the gameplay records
+//! (`crate::records`) into it in `PostUpdate`:
+//!
+//! - `TowerPlaced`: starts the record, with the placement cost.
+//! - `DamageDealt` and `EnemyKilled`: the damage and the kills of a tower
+//!   source.
+//! - `ScrapCollected`: the return. A drop counts for the tower whose kill
+//!   made it, whoever picks it up, and for the tower that picks it up, once
+//!   for a tower that is both. An expired drop counts for no one.
+//! - `TowerDamaged`: the damage taken, and rubble on the hit that destroys
+//!   the tower.
+//! - `TowerSold`: the refund, added to the return, and the status `Sold`.
+//!
+//! No record carries an upgrade's or a repair's cost, or the slow time of
+//! an aura: `apply_track_upgrade`, `apply_repair` and `slow_aura` add them
+//! where they happen. The pile and terrain have no `TowerId`, so they get
+//! no tower record; `RunStats` still counts them.
+//!
+//! A record notes when the tower paid off as the HUD shows it: the wave
+//! ([`towers::ShownWave`], noted as each phase starts) or the run time.
+//!
+//! [`panel`] shows the inspected tower's record in the tower panel.
 
+pub mod panel;
 pub mod resources;
 pub mod systems;
+pub mod towers;
 
-use crate::states::GameState;
+use std::time::Duration;
+
 use bevy::prelude::*;
+use bevy::time::common_conditions::on_timer;
+
+use crate::states::{GameState, PlayPhase};
+use crate::tower::upgrade::{InspectedTower, PanelSections};
 
 pub struct StatsPlugin;
 
 impl Plugin for StatsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(OnEnter(GameState::Playing), systems::init_stats)
+        // `TowerPlugin` owns the panel's resources; the stats section reads
+        // them, so they exist without it too.
+        app.init_resource::<towers::TowerRecords>()
+            .init_resource::<towers::ShownWave>()
+            .init_resource::<PanelSections>()
+            .init_resource::<InspectedTower>()
+            .add_systems(Startup, panel::register_tower_stats_section)
+            .add_systems(OnEnter(GameState::Playing), systems::init_stats)
+            .add_systems(OnEnter(PlayPhase::Building), systems::note_shown_wave)
+            .add_systems(OnEnter(PlayPhase::Defending), systems::note_shown_wave)
             .add_systems(
                 Update,
-                systems::track_survival_time.run_if(in_state(GameState::Playing)),
+                (
+                    systems::track_survival_time,
+                    panel::refresh_tower_stats_rows
+                        .run_if(on_timer(Duration::from_secs_f32(panel::REFRESH_SECS))),
+                )
+                    .run_if(in_state(GameState::Playing)),
+            )
+            // In `PostUpdate`, like the diagnostics, so a frame's records
+            // are counted in that frame.
+            .add_systems(
+                PostUpdate,
+                systems::count_tower_records.run_if(in_state(GameState::Playing)),
             )
             .add_observer(systems::on_enemy_died_stats);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::towers::{RunMoment, TowerRecords, TowerStatus};
+    use super::*;
+    use crate::endless::resources::EndlessSpawner;
+    use crate::records::{
+        Collector, DamageDealt, DamageSource, EnemyKilled, ScrapCollected, TowerDamaged,
+        TowerPlaced, TowerSold,
+    };
+    use crate::states::{GameMode, PlayPhase};
+    use crate::terrain::components::Terrain;
+    use crate::test_helpers::{test_app, test_wave_manager, tower_record};
+    use crate::tower::components::TowerId;
+    use crate::wave::resources::WaveManager;
+
+    const A: TowerId = TowerId {
+        kind: "ScrapGun",
+        serial: 3,
+        cell: IVec2::new(61, 7),
+    };
+    const B: TowerId = TowerId {
+        kind: "Magnet",
+        serial: 1,
+        cell: IVec2::new(20, 16),
+    };
+
+    /// A headless app with `StatsPlugin` in `GameState::Playing`, in
+    /// `mode`, with a Classic `WaveManager` at its first wave.
+    fn stats_app(mode: GameMode) -> App {
+        let mut app = test_app();
+        app.init_state::<GameState>()
+            .add_sub_state::<PlayPhase>()
+            .insert_resource(mode)
+            .insert_resource(test_wave_manager())
+            .add_plugins(StatsPlugin);
+        app.update();
+        set_state(&mut app, GameState::Playing);
+        app
+    }
+
+    fn set_state(app: &mut App, state: GameState) {
+        app.world_mut()
+            .resource_mut::<NextState<GameState>>()
+            .set(state);
+        app.update();
+    }
+
+    fn set_phase(app: &mut App, phase: PlayPhase) {
+        app.world_mut()
+            .resource_mut::<NextState<PlayPhase>>()
+            .set(phase);
+        app.update();
+    }
+
+    fn records(app: &App) -> &TowerRecords {
+        app.world().resource::<TowerRecords>()
+    }
+
+    fn place(app: &mut App, tower: TowerId, cost: u32) {
+        app.world_mut().write_message(TowerPlaced { tower, cost });
+        app.update();
+    }
+
+    /// A pickup of a drop worth `amount` by `collector`, from a kill by
+    /// `killer`.
+    fn collect(app: &mut App, collector: Collector, killer: DamageSource, amount: u32) {
+        app.world_mut().write_message(ScrapCollected {
+            collector,
+            amount,
+            dropped_by: Some(killer),
+        });
+        app.update();
+    }
+
+    #[test]
+    fn tower_placed_starts_a_record_labeled_with_its_id() {
+        let mut app = stats_app(GameMode::Classic);
+        assert!(records(&app).is_empty());
+
+        place(&mut app, A, 50);
+
+        assert_eq!(records(&app).len(), 1);
+        let record = tower_record(&app, &A);
+        assert_eq!(record.id.to_string(), "ScrapGun #3 (61, 7)");
+        assert_eq!(record.cost(), 50);
+        assert_eq!(record.status, TowerStatus::Active);
+    }
+
+    #[test]
+    fn records_reset_when_a_run_starts() {
+        let mut app = stats_app(GameMode::Classic);
+        place(&mut app, A, 50);
+        place(&mut app, B, 80);
+        assert_eq!(records(&app).len(), 2);
+
+        set_state(&mut app, GameState::GameOver);
+        assert_eq!(records(&app).len(), 2, "the records outlive the run");
+        set_state(&mut app, GameState::Playing);
+
+        assert!(records(&app).is_empty(), "the second run starts with none");
+    }
+
+    #[test]
+    fn each_record_updates_the_tower_it_names() {
+        let mut app = stats_app(GameMode::Classic);
+        place(&mut app, A, 50);
+        place(&mut app, B, 80);
+        let enemy = Entity::PLACEHOLDER;
+
+        app.world_mut().write_message(DamageDealt {
+            source: DamageSource::Tower(A),
+            target: enemy,
+            target_kind: Some("Runner"),
+            raw: 20.0,
+            dealt: 12.0,
+            overkill: 6.0,
+        });
+        app.world_mut().write_message(EnemyKilled {
+            enemy,
+            kind: Some("Runner"),
+            killer: Some(DamageSource::Tower(A)),
+            loot: 10,
+        });
+        app.world_mut().write_message(TowerDamaged {
+            tower: B,
+            attacker: enemy,
+            attacker_kind: Some("Brute"),
+            raw: 30.0,
+            dealt: 25.0,
+            destroyed: true,
+        });
+        app.update();
+        // B picks up the drop of A's kill.
+        collect(&mut app, Collector::Tower(B), DamageSource::Tower(A), 10);
+        app.world_mut().write_message(TowerSold {
+            tower: B,
+            refund: 48,
+        });
+        app.update();
+
+        let a = tower_record(&app, &A);
+        assert_eq!(a.damage_dealt, 12.0, "dealt, without overkill");
+        assert_eq!(a.kills, 1);
+        assert_eq!(a.returned, 10, "the drop of its kill");
+        assert_eq!(a.damage_taken, 0.0);
+        assert_eq!(a.status, TowerStatus::Active);
+
+        let b = tower_record(&app, &B);
+        assert_eq!(b.damage_dealt, 0.0);
+        assert_eq!(b.kills, 0);
+        assert_eq!(b.returned, 10, "the drop it picked up");
+        assert_eq!(b.damage_taken, 25.0);
+        assert_eq!(b.refund, 48);
+        assert_eq!(b.total_return(), 58);
+        assert_eq!(b.status, TowerStatus::Sold);
+    }
+
+    #[test]
+    fn pile_pickups_and_terrain_update_no_tower_record() {
+        let mut app = stats_app(GameMode::Classic);
+        place(&mut app, A, 50);
+        let before = tower_record(&app, &A).clone();
+        let terrain = DamageSource::Terrain(Terrain::Radioactive);
+
+        app.world_mut().write_message(DamageDealt {
+            source: terrain,
+            target: Entity::PLACEHOLDER,
+            target_kind: Some("Shambler"),
+            raw: 5.0,
+            dealt: 5.0,
+            overkill: 0.0,
+        });
+        app.world_mut().write_message(EnemyKilled {
+            enemy: Entity::PLACEHOLDER,
+            kind: Some("Shambler"),
+            killer: Some(terrain),
+            loot: 5,
+        });
+        app.update();
+        collect(&mut app, Collector::Pile, terrain, 5);
+
+        assert_eq!(records(&app).len(), 1);
+        assert_eq!(tower_record(&app, &A), &before);
+    }
+
+    #[test]
+    fn paid_off_notes_the_wave_the_hud_shows_and_keeps_it() {
+        let mut app = stats_app(GameMode::Classic);
+        place(&mut app, A, 20);
+        app.world_mut().resource_mut::<WaveManager>().current_wave = 6;
+        set_phase(&mut app, PlayPhase::Defending);
+        collect(&mut app, Collector::Pile, DamageSource::Tower(A), 10);
+        assert_eq!(tower_record(&app, &A).paid_off, None, "net -10");
+
+        // Its last pickup ends the wave: `on_wave_complete` advances
+        // `current_wave` before Building starts.
+        app.world_mut().resource_mut::<WaveManager>().current_wave = 7;
+        collect(&mut app, Collector::Pile, DamageSource::Tower(A), 10);
+        assert_eq!(
+            tower_record(&app, &A).paid_off,
+            Some(RunMoment::Wave(7)),
+            "net 0 in wave 7, which the HUD showed"
+        );
+
+        set_phase(&mut app, PlayPhase::Building);
+        collect(&mut app, Collector::Pile, DamageSource::Tower(A), 10);
+        assert_eq!(tower_record(&app, &A).paid_off, Some(RunMoment::Wave(7)));
+
+        place(&mut app, B, 10);
+        collect(&mut app, Collector::Pile, DamageSource::Tower(B), 10);
+        assert_eq!(
+            tower_record(&app, &B).paid_off,
+            Some(RunMoment::Wave(8)),
+            "Building shows the next wave"
+        );
+    }
+
+    #[test]
+    fn paid_off_notes_the_run_time_in_endless() {
+        let mut app = stats_app(GameMode::Endless);
+        app.insert_resource(EndlessSpawner {
+            elapsed_time: 65.5,
+            spawn_timer: Timer::default(),
+            enemies_spawned: 0,
+        });
+        place(&mut app, B, 10);
+        collect(&mut app, Collector::Tower(B), DamageSource::Tower(A), 15);
+
+        assert_eq!(tower_record(&app, &B).paid_off, Some(RunMoment::Time(65.5)));
     }
 }

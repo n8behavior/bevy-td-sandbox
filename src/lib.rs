@@ -70,35 +70,41 @@ pub fn run() {
                 ..default()
             })
             .set(ImagePlugin::default_nearest()),
-    )
-    .add_plugins(NorthstarPlugin::<OrdinalNeighborhood>::default())
-    .init_resource::<GameMode>()
-    .init_state::<GameState>()
-    .add_sub_state::<states::PlayPhase>()
-    .add_plugins((
-        ShaderPlugin,
-        GameAudioPlugin,
-        CameraPlugin,
-        GridPlugin,
-        PilePlugin,
-        TerrainPlugin,
-        PathfindingPlugin,
-        TowerPlugin,
-        EnemyPlugin,
-        ProjectilePlugin,
-        WavePlugin,
-        EndlessPlugin,
-        EconomyPlugin,
-        StatsPlugin,
-        UIPlugin,
-    ))
-    .add_plugins((
-        RecordsPlugin,
-        ParticlesPlugin,
-        ShapesPlugin,
-        GameDiagnosticsPlugin,
-    ));
+    );
+    add_game_plugins(&mut app);
     #[cfg(feature = "dev")]
     app.add_plugins(dev::DevPlugin);
     app.run();
+}
+
+/// Adds the game, without dev mode, to an app that has Bevy's
+/// `DefaultPlugins`.
+pub fn add_game_plugins(app: &mut App) {
+    app.add_plugins(NorthstarPlugin::<OrdinalNeighborhood>::default())
+        .init_resource::<GameMode>()
+        .init_state::<GameState>()
+        .add_sub_state::<states::PlayPhase>()
+        .add_plugins((
+            ShaderPlugin,
+            GameAudioPlugin,
+            CameraPlugin,
+            GridPlugin,
+            PilePlugin,
+            TerrainPlugin,
+            PathfindingPlugin,
+            TowerPlugin,
+            EnemyPlugin,
+            ProjectilePlugin,
+            WavePlugin,
+            EndlessPlugin,
+            EconomyPlugin,
+            StatsPlugin,
+            UIPlugin,
+        ))
+        .add_plugins((
+            RecordsPlugin,
+            ParticlesPlugin,
+            ShapesPlugin,
+            GameDiagnosticsPlugin,
+        ));
 }

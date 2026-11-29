@@ -14,6 +14,7 @@ use crate::pile::resources::PileScrap;
 use crate::pile::spending::Spending;
 use crate::shader::{CircleMaterial, CircleMesh};
 use crate::stats::resources::RunStats;
+use crate::stats::towers::TowerRecords;
 use crate::tuning::{Tuned, TuningData};
 use crate::ui::tower_menu::UNAFFORDABLE_COLOR;
 
@@ -32,7 +33,8 @@ const TIER_COLOR_BOOST: [f32; 3] = [0.0, 0.15, 0.3];
 
 const LABEL_COLOR: Color = Color::srgb(0.95, 0.85, 0.5);
 const HINT_COLOR: Color = Color::srgb(0.7, 0.65, 0.5);
-const STAT_COLOR: Color = Color::srgb(0.6, 0.6, 0.55);
+/// The color of a stat line in the panel.
+pub(crate) const STAT_COLOR: Color = Color::srgb(0.6, 0.6, 0.55);
 
 // ---------------------------------------------------------------------------
 // Generic upgrade-track machinery
@@ -128,7 +130,8 @@ impl<K: UpgradeKind> UpgradeApplied<K> {
 /// Generic system: gates on `K::KEY`, validates the inspected tower, debits
 /// scrap, bumps `UpgradeTrack<K>.tier`, and emits `UpgradeApplied<K>`.
 /// Spawns a floating-text feedback node using `K::float_text` and
-/// `K::FLOAT_COLOR`.
+/// `K::FLOAT_COLOR`. No gameplay record carries the cost, so it adds it to
+/// the tower's `TowerRecords` entry here.
 pub fn apply_track_upgrade<K: UpgradeKind>(
     mut commands: Commands,
     keyboard: Res<ButtonInput<KeyCode>>,
@@ -141,12 +144,14 @@ pub fn apply_track_upgrade<K: UpgradeKind>(
             &BaseCost,
             &Transform,
             &TowerState,
+            Option<&TowerId>,
         ),
         With<Tower>,
     >,
     mut pile_scrap: ResMut<PileScrap>,
     spending: Spending,
     mut run_stats: Option<ResMut<RunStats>>,
+    mut tower_records: Option<ResMut<TowerRecords>>,
     mut writer: MessageWriter<UpgradeApplied<K>>,
     tuning: Res<Tuned<K::Tuning>>,
 ) {
@@ -154,7 +159,7 @@ pub fn apply_track_upgrade<K: UpgradeKind>(
         return;
     }
     let Some(entity) = inspected.0 else { return };
-    let Ok((tower_entity, mut track, mut cost, base_cost, transform, tower_state)) =
+    let Ok((tower_entity, mut track, mut cost, base_cost, transform, tower_state, id)) =
         towers.get_mut(entity)
     else {
         return;
@@ -177,6 +182,9 @@ pub fn apply_track_upgrade<K: UpgradeKind>(
     cost.0 += ucost;
     if let Some(run_stats) = run_stats.as_mut() {
         run_stats.scrap_spent += ucost;
+    }
+    if let (Some(records), Some(id)) = (tower_records.as_mut(), id) {
+        records.count_upgrade(id, ucost);
     }
     let old_tier = track.tier;
     track.tier += 1;
@@ -639,7 +647,8 @@ pub fn sync_collector_on_upgrade(
     }
 }
 
-/// Press R to repair the inspected damaged tower.
+/// Press R to repair the inspected damaged tower. No gameplay record
+/// carries the cost, so it adds it to the tower's `TowerRecords` entry.
 #[allow(clippy::type_complexity)]
 pub fn apply_repair(
     mut commands: Commands,
@@ -655,12 +664,14 @@ pub fn apply_repair(
             &mut Sprite,
             &Transform,
             &mut TowerState,
+            Option<&TowerId>,
         ),
         With<Tower>,
     >,
     mut pile_scrap: ResMut<PileScrap>,
     spending: Spending,
     mut run_stats: Option<ResMut<RunStats>>,
+    mut tower_records: Option<ResMut<TowerRecords>>,
     rules: Res<Tuned<TowerRules>>,
 ) {
     if !keyboard.just_pressed(KeyCode::KeyR) {
@@ -676,6 +687,7 @@ pub fn apply_repair(
         mut sprite,
         transform,
         mut tower_state,
+        id,
     )) = towers.get_mut(entity)
     else {
         return;
@@ -700,6 +712,9 @@ pub fn apply_repair(
     pile_scrap.amount -= repair_cost;
     if let Some(run_stats) = run_stats.as_mut() {
         run_stats.scrap_spent += repair_cost;
+    }
+    if let (Some(records), Some(id)) = (tower_records.as_mut(), id) {
+        records.count_repair(id, repair_cost);
     }
 
     health.current = health.max;

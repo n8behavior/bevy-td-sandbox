@@ -13,6 +13,7 @@ use crate::pile::resources::{PileGrowth, PileScrap, PileState};
 use crate::projectile::components::{AoEPayload, Projectile, TrailEmitter};
 use crate::records::{Collector, DamageSource, ScrapCollected};
 use crate::stats::resources::RunStats;
+use crate::stats::towers::TowerRecords;
 
 use super::components::*;
 use super::events::{TowerBecameRubble, TowerFired, TowerWantsToFire};
@@ -337,13 +338,26 @@ pub fn default_fire_observer(
 // Aura (for SlowOnHit towers — no turret needed)
 // ---------------------------------------------------------------------------
 
-/// Continuously slow enemies within range of any tower with SlowOnHit.
+/// Continuously slow enemies within range of any tower with SlowOnHit. Adds
+/// each tick's enemy-seconds inside the aura to the tower's `TowerRecords`
+/// entry: one fixed delta per enemy inside.
 pub fn slow_aura(
     mut commands: Commands,
-    aura_towers: Query<(&Transform, &SlowOnHit, Option<&TowerHealth>, &TowerState), With<Tower>>,
+    aura_towers: Query<
+        (
+            &Transform,
+            &SlowOnHit,
+            Option<&TowerHealth>,
+            &TowerState,
+            Option<&TowerId>,
+        ),
+        With<Tower>,
+    >,
     enemies: Query<(Entity, &Transform), With<Enemy>>,
+    time: Res<Time>,
+    mut records: Option<ResMut<TowerRecords>>,
 ) {
-    for (tower_tf, slow, tower_health, tower_state) in aura_towers.iter() {
+    for (tower_tf, slow, tower_health, tower_state, id) in aura_towers.iter() {
         if !tower_state.is_operational() {
             continue;
         }
@@ -351,6 +365,7 @@ pub fn slow_aura(
         let range = slow.range.0;
         let tower_pos = tower_tf.translation.truncate();
 
+        let mut inside = 0u32;
         for (enemy_entity, enemy_tf) in &enemies {
             let dist = tower_pos.distance(enemy_tf.translation.truncate());
             if dist <= range {
@@ -359,7 +374,13 @@ pub fn slow_aura(
                     factor,
                     remaining: Timer::from_seconds(slow.duration, TimerMode::Once),
                 });
+                inside += 1;
             }
+        }
+        if inside > 0
+            && let (Some(records), Some(id)) = (records.as_mut(), id)
+        {
+            records.count_slow(id, inside as f32 * time.delta_secs());
         }
     }
 }

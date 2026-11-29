@@ -193,6 +193,30 @@ The selected mode is shown as a letter on the tower sprite. Targeting persists a
 
 For **Chain Lightning**, the targeting mode determines which enemy gets hit first. The chain then arcs to the nearest unhit enemies regardless of mode.
 
+## Tower Stats
+
+The panel of an inspected tower also shows what the tower has done in this run, in three lines below its upgrade line:
+
+```
+KILLS 12  DMG 840  TAKEN 60
+COST 150  RETURN 95  NET -55
+PAID OFF: wave 7
+```
+
+- **KILLS** counts the enemies the tower gave the killing blow. **DMG** is the health it took from enemies, after armor, and not the damage past their last HP.
+- **TAKEN** is the damage enemies did to the tower. The Tar Pit has no HP, so it shows no TAKEN.
+- The Tar Pit and the Scrap Magnet show **SLOWED** in place of KILLS and DMG: the time enemies spent inside their slow aura while the tower worked. Two enemies inside for 1s count 2s. Rubble slows nothing, so it adds no time.
+- **COST** is everything spent on the tower: its placement, each upgrade (U, M and L), and each repair.
+- **RETURN** is the scrap that reached your pile because of the tower:
+  - the drops of its kills, whoever picks them up: your pile, this tower or another tower
+  - the drops of other towers' kills that this tower picked up
+
+  A drop that the tower killed and picked up itself counts once. A drop that expires counts for no tower. A sale adds the refund to the tower's return.
+- **NET** is RETURN minus COST, in scrap.
+- **PAID OFF** shows when NET first reached 0: the wave in Classic, or the run time (mm:ss) in Endless. It stays, even if an upgrade later takes NET below 0 again. Until then it shows **not yet**.
+
+While the panel is open, the lines update twice a second.
+
 ## Enemies
 
 | Type | HP | Speed | Loot | Appears |

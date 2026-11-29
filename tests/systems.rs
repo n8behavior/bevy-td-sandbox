@@ -6,8 +6,11 @@ use bevy::asset::io::embedded::EmbeddedAssetRegistry;
 use bevy::camera::{CameraProjection, ComputedCameraValues, RenderTargetInfo};
 use bevy::ecs::system::RunSystemOnce;
 use bevy::prelude::*;
+use bevy::render::RenderPlugin;
+use bevy::render::settings::{RenderCreation, WgpuSettings};
 use bevy::time::TimeUpdateStrategy;
-use bevy::window::WindowResolution;
+use bevy::ui::{ComputedNode, UiGlobalTransform};
+use bevy::window::{ExitCondition, WindowResolution};
 use bevy_northstar::prelude::*;
 use bevy_td_sandbox::audio::{GameAudioPlugin, GameSound, PlaySound};
 use bevy_td_sandbox::camera::components::{CameraController, ScreenShake};
@@ -19,7 +22,7 @@ use bevy_td_sandbox::common::constants::{
 };
 use bevy_td_sandbox::common::shapes::Shape;
 use bevy_td_sandbox::economy::components::ScrapDrop;
-use bevy_td_sandbox::economy::systems::on_enemy_died_spawn_drop;
+use bevy_td_sandbox::economy::systems::{on_enemy_died_spawn_drop, scrap_drop_lifetime};
 use bevy_td_sandbox::endless::resources::EndlessSpawner;
 use bevy_td_sandbox::endless::systems::endless_check_game_over;
 use bevy_td_sandbox::endless::systems::endless_spawn_enemies;
@@ -53,6 +56,7 @@ use bevy_td_sandbox::records::{
 use bevy_td_sandbox::shader::{CircleMaterial, CircleMesh};
 use bevy_td_sandbox::states::{GameMode, GameState, PlayPhase};
 use bevy_td_sandbox::stats::resources::RunStats;
+use bevy_td_sandbox::stats::towers::TowerStatus;
 use bevy_td_sandbox::terrain::components::{Terrain, TerrainMap};
 use bevy_td_sandbox::terrain::systems::{apply_puddle_slow, apply_radioactive_damage};
 use bevy_td_sandbox::test_helpers::*;
@@ -66,7 +70,7 @@ use bevy_td_sandbox::tower::mortar::components::ReloadKind;
 use bevy_td_sandbox::tower::mortar::{MortarPlugin, MortarStats};
 use bevy_td_sandbox::tower::placement::{
     SelectedTower, SellText, confirm_tower_placement, handle_tower_selection, reset_tower_serials,
-    sell_tower, sell_towers_under_pile, update_placing_tower,
+    sell_tower, sell_towers_under_pile, spawn_preview, update_placing_tower,
 };
 use bevy_td_sandbox::tower::scrap_gun::ScrapGunStats;
 use bevy_td_sandbox::tower::scrap_magnet::ScrapMagnetStats;
@@ -76,9 +80,9 @@ use bevy_td_sandbox::tower::systems::{
 };
 use bevy_td_sandbox::tower::tuning::{TowerRules, TowerStatsSystems};
 use bevy_td_sandbox::tower::upgrade::{
-    InspectedTower, Magnet, PanelSections, Primary, UpgradeApplied, UpgradeKind, UpgradeTrack,
-    apply_repair, apply_track_upgrade, register_default_panel_sections, setup_upgrade_panel,
-    update_upgrade_panel,
+    InspectedTower, Magnet, PanelSections, Primary, UpgradeApplied, UpgradeKind, UpgradePanel,
+    UpgradeTrack, apply_repair, apply_track_upgrade, register_default_panel_sections,
+    setup_upgrade_panel, update_upgrade_panel,
 };
 use bevy_td_sandbox::tuning::{Tuned, TuningFile};
 use bevy_td_sandbox::ui::hud::*;
@@ -5422,4 +5426,515 @@ fn selling_rubble_writes_tower_sold() {
     assert_eq!(sold.len(), 1, "{sold:?}");
     assert_eq!(sold[0].tower, id);
     assert_eq!(sold[0].refund, 6);
+}
+
+// ---------------------------------------------------------------------------
+// TowerRecords: what each placed tower did (#93)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_placement_starts_the_towers_record_with_its_cost() {
+    let mut app = placement_app();
+    add_tower_records(&mut app);
+
+    let tower = place_tower(&mut app, 0, IVec2::new(2, 3));
+
+    let id = tower_id(&app, tower).unwrap();
+    let record = tower_record(&app, &id);
+    assert_eq!(record.id.to_string(), "ScrapGun #1 (2, 3)");
+    assert_eq!(record.invested, TEST_TOWER_COST);
+    assert_eq!(record.cost(), TEST_TOWER_COST);
+    assert_eq!(record.status, TowerStatus::Active);
+}
+
+/// Places a tower for 100, then pays two `K` upgrades of it, with `K`'s
+/// tables from `tuning`. The record's cost holds the placement and both
+/// upgrades, as the tower's `TowerCost` does.
+fn assert_upgrades_add_to_the_cost<K: UpgradeKind>(tuning: K::Tuning) {
+    let mut app = test_app();
+    app.insert_resource(Tuned(tuning.clone()));
+    insert_pile(&mut app, 10_000);
+    add_tower_records(&mut app);
+    app.init_resource::<ButtonInput<KeyCode>>();
+    app.add_message::<UpgradeApplied<K>>();
+    let id = TowerId {
+        kind: "Mortar",
+        serial: 1,
+        cell: IVec2::new(4, 4),
+    };
+    let tower = app
+        .world_mut()
+        .spawn((
+            Tower,
+            TowerState::Active,
+            id,
+            UpgradeTrack::<K>::default(),
+            TowerCost(100),
+            BaseCost(100),
+            Transform::default(),
+        ))
+        .id();
+    app.insert_resource(InspectedTower(Some(tower)));
+    app.add_systems(Update, apply_track_upgrade::<K>);
+    app.world_mut().write_message(TowerPlaced {
+        tower: id,
+        cost: 100,
+    });
+    app.update();
+
+    press_key(&mut app, K::KEY);
+    press_key(&mut app, K::KEY);
+
+    assert_eq!(component::<UpgradeTrack<K>>(&app, tower).tier, 2);
+    let upgrades = K::cost(&tuning, 0, 100) + K::cost(&tuning, 1, 100);
+    let record = tower_record(&app, &id);
+    assert_eq!(record.invested, 100 + upgrades, "{} upgrades", K::LABEL);
+    assert_eq!(record.invested, component::<TowerCost>(&app, tower).0);
+    assert_eq!(record.cost(), 100 + upgrades);
+}
+
+#[test]
+fn primary_upgrades_add_to_the_towers_cost() {
+    assert_upgrades_add_to_the_cost::<Primary>(tower_rules());
+}
+
+#[test]
+fn magnet_upgrades_add_to_the_towers_cost() {
+    assert_upgrades_add_to_the_cost::<Magnet>(tower_rules());
+}
+
+#[test]
+fn mortar_reload_upgrades_add_to_the_towers_cost() {
+    assert_upgrades_add_to_the_cost::<ReloadKind>(mortar_file());
+}
+
+#[test]
+fn repairs_add_to_the_towers_cost() {
+    let mut app = test_app();
+    insert_tower_rules(&mut app);
+    insert_pile(&mut app, 10_000);
+    add_tower_records(&mut app);
+    app.init_resource::<ButtonInput<KeyCode>>();
+    let id = TowerId {
+        kind: "ScrapGun",
+        serial: 1,
+        cell: IVec2::new(4, 4),
+    };
+    let tower = app
+        .world_mut()
+        .spawn((
+            Tower,
+            TowerState::Active,
+            id,
+            TowerHealth {
+                current: 10.0,
+                max: 300.0,
+            },
+            TowerCost(100),
+            BaseCost(100),
+            TowerColor(Color::WHITE),
+            UpgradeTrack::<Primary>::default(),
+            Sprite::default(),
+            Transform::default(),
+        ))
+        .id();
+    app.insert_resource(InspectedTower(Some(tower)));
+    app.add_systems(Update, apply_repair);
+    app.world_mut().write_message(TowerPlaced {
+        tower: id,
+        cost: 100,
+    });
+    app.update();
+
+    // Damaged, then rubble: a rubble repair costs more.
+    press_key(&mut app, KeyCode::KeyR);
+    let mut entity = app.world_mut().entity_mut(tower);
+    entity.get_mut::<TowerHealth>().unwrap().current = 0.0;
+    *entity.get_mut::<TowerState>().unwrap() = TowerState::Rubble;
+    press_key(&mut app, KeyCode::KeyR);
+
+    assert_eq!(component::<TowerState>(&app, tower), &TowerState::Active);
+    let rules = tower_rules();
+    let damaged = (100.0 * rules.repair_cost_frac) as u32;
+    let rubble = (100.0 * rules.repair_rubble_cost_frac) as u32;
+    let record = tower_record(&app, &id);
+    assert_eq!(record.repairs_spent, damaged + rubble);
+    assert_eq!(record.invested, 100, "repairs are not in TowerCost");
+    assert_eq!(record.cost(), 100 + damaged + rubble);
+}
+
+#[test]
+fn a_sold_tower_keeps_its_record_with_the_refund_in_its_return() {
+    let mut app = sell_app();
+    add_tower_records(&mut app);
+    let cell = IVec2::new(2, 3);
+    let tower = place_tower(&mut app, 0, cell);
+    let id = tower_id(&app, tower).unwrap();
+
+    right_click(&mut app, cell);
+
+    assert!(app.world().get_entity(tower).is_err(), "the tower is sold");
+    let record = tower_record(&app, &id);
+    assert_eq!(record.status, TowerStatus::Sold);
+    assert_eq!(record.refund, 6, "60% of the cost of 10");
+    assert_eq!(record.total_return(), 6);
+    assert_eq!(record.net(), 6 - 10);
+}
+
+#[test]
+fn a_scrap_guns_projectile_kill_shows_in_its_record() {
+    let mut app = kill_app();
+    add_tower_records(&mut app);
+    let id = TowerId {
+        kind: "ScrapGun",
+        serial: 1,
+        cell: IVec2::new(4, 5),
+    };
+    let tower = TowerBuilder::turret().id(id).spawn(&mut app);
+    app.world_mut().write_message(TowerPlaced {
+        tower: id,
+        cost: 50,
+    });
+    let enemy = EnemyBuilder::new()
+        .health(12.0, 50.0)
+        .named("Runner")
+        .with_sprite()
+        .at(Vec3::new(3.0, 0.0, 0.0))
+        .spawn(&mut app);
+
+    fire(&mut app, tower, enemy, 20.0);
+    app.update();
+
+    let record = tower_record(&app, &id);
+    assert_eq!(record.kills, 1);
+    assert_close(
+        record.damage_dealt,
+        12.0,
+        "the health it took, not the overkill",
+    );
+}
+
+/// `pickup_app` that also counts the tower records, and lets drops expire.
+fn return_app() -> App {
+    let mut app = pickup_app();
+    add_tower_records(&mut app);
+    app.add_systems(Update, scrap_drop_lifetime);
+    app
+}
+
+/// Places a tower `id` at the origin, with a `ScrapCollector` of
+/// `collect_range` if it has one.
+fn place_at_origin(app: &mut App, id: TowerId, collect_range: Option<f32>) {
+    let tower = TowerBuilder::new().id(id).spawn(app);
+    if let Some(range) = collect_range {
+        app.world_mut()
+            .entity_mut(tower)
+            .insert(ScrapCollector { range });
+    }
+    app.world_mut().write_message(TowerPlaced {
+        tower: id,
+        cost: 50,
+    });
+    app.update();
+}
+
+const RETURN_GUN: TowerId = TowerId {
+    kind: "ScrapGun",
+    serial: 1,
+    cell: IVec2::new(3, 3),
+};
+const RETURN_MAGNET: TowerId = TowerId {
+    kind: "Magnet",
+    serial: 1,
+    cell: IVec2::new(20, 16),
+};
+
+#[test]
+fn a_tower_that_picks_up_the_drop_of_its_kill_gets_it_once() {
+    let mut app = return_app();
+    place_at_origin(&mut app, RETURN_GUN, Some(100.0));
+
+    let records = collect_drop_of_kill(&mut app, DamageSource::Tower(RETURN_GUN));
+
+    assert_eq!(records[0].collector, Collector::Tower(RETURN_GUN));
+    assert_eq!(tower_record(&app, &RETURN_GUN).returned, 10);
+}
+
+#[test]
+fn a_kill_by_one_tower_picked_up_by_another_returns_to_both() {
+    let mut app = return_app();
+    place_at_origin(&mut app, RETURN_GUN, None);
+    place_at_origin(&mut app, RETURN_MAGNET, Some(100.0));
+
+    let records = collect_drop_of_kill(&mut app, DamageSource::Tower(RETURN_GUN));
+
+    assert_eq!(records[0].collector, Collector::Tower(RETURN_MAGNET));
+    assert_eq!(tower_record(&app, &RETURN_GUN).returned, 10, "its kill");
+    assert_eq!(
+        tower_record(&app, &RETURN_MAGNET).returned,
+        10,
+        "its pickup"
+    );
+}
+
+#[test]
+fn an_expired_drop_returns_nothing() {
+    let mut app = return_app();
+    place_at_origin(&mut app, RETURN_GUN, None);
+    let enemy = EnemyBuilder::new()
+        .health(5.0, 50.0)
+        .with_sprite()
+        .at(Vec3::ZERO)
+        .spawn(&mut app);
+    app.world_mut().entity_mut(enemy).insert(LootValue(10));
+    trigger_hit(
+        &mut app,
+        hit_from(DamageSource::Tower(RETURN_GUN), enemy, 10.0),
+    );
+    app.update();
+    let mut drops = app.world_mut().query::<&ScrapDrop>();
+    assert_eq!(drops.iter(app.world()).count(), 1, "the kill drops scrap");
+
+    // Nothing picks it up for longer than its 10 s.
+    for _ in 0..110 {
+        app.update();
+    }
+
+    assert_eq!(drops.iter(app.world()).count(), 0, "the drop expired");
+    let record = tower_record(&app, &RETURN_GUN);
+    assert_eq!(record.kills, 1);
+    assert_eq!(record.returned, 0);
+}
+
+/// Fixed ticks run, counted in `FixedUpdate`.
+#[derive(Resource, Default)]
+struct FixedTicks(u32);
+
+fn count_fixed_tick(mut ticks: ResMut<FixedTicks>) {
+    ticks.0 += 1;
+}
+
+/// App that runs `slow_aura` in `FixedUpdate`, one fixed tick per update,
+/// and counts the tower records. It has an aura tower `id` at the origin
+/// with a range of 100, and enemies at `enemies`, already placed.
+fn aura_app(id: TowerId, enemies: &[Vec3]) -> (App, Entity) {
+    let mut app = test_app();
+    add_tower_records(&mut app);
+    let step = app.world().resource::<Time<Fixed>>().timestep();
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(step))
+        .init_resource::<FixedTicks>()
+        .add_systems(FixedUpdate, (slow_aura, count_fixed_tick));
+    let tower = TowerBuilder::aura().id(id).spawn(&mut app);
+    for &pos in enemies {
+        EnemyBuilder::new().at(pos).spawn(&mut app);
+    }
+    app.world_mut().write_message(TowerPlaced {
+        tower: id,
+        cost: 40,
+    });
+    app.update();
+    (app, tower)
+}
+
+/// Runs `ticks` updates of an `aura_app`, and returns the slow time that
+/// `id`'s record gained.
+fn slow_time_over(app: &mut App, id: &TowerId, ticks: u32) -> f32 {
+    let before = (
+        app.world().resource::<FixedTicks>().0,
+        tower_record(app, id).slow_secs,
+    );
+    for _ in 0..ticks {
+        app.update();
+    }
+    let ran = app.world().resource::<FixedTicks>().0 - before.0;
+    assert_eq!(ran, ticks, "one fixed tick per update");
+    tower_record(app, id).slow_secs - before.1
+}
+
+#[test]
+fn a_tar_pit_records_the_fixed_delta_of_each_tick_an_enemy_is_inside() {
+    let tar_pit = TowerId {
+        kind: "TarPit",
+        serial: 1,
+        cell: IVec2::ZERO,
+    };
+    let inside = Vec3::new(50.0, 0.0, 0.0);
+    let outside = Vec3::new(200.0, 0.0, 0.0);
+    let (mut app, _) = aura_app(tar_pit, &[inside, outside]);
+    let step = app
+        .world()
+        .resource::<Time<Fixed>>()
+        .timestep()
+        .as_secs_f32();
+
+    let slowed = slow_time_over(&mut app, &tar_pit, 30);
+
+    assert_close(slowed, 30.0 * step, "N ticks × the fixed delta");
+}
+
+#[test]
+fn two_enemies_inside_an_aura_count_twice() {
+    let tar_pit = TowerId {
+        kind: "TarPit",
+        serial: 1,
+        cell: IVec2::ZERO,
+    };
+    let (mut app, _) = aura_app(
+        tar_pit,
+        &[Vec3::new(50.0, 0.0, 0.0), Vec3::new(-20.0, 0.0, 0.0)],
+    );
+    let step = app
+        .world()
+        .resource::<Time<Fixed>>()
+        .timestep()
+        .as_secs_f32();
+
+    let slowed = slow_time_over(&mut app, &tar_pit, 30);
+
+    assert_close(slowed, 2.0 * 30.0 * step, "enemy-seconds");
+}
+
+#[test]
+fn a_rubble_magnet_records_no_slow_time() {
+    let magnet = TowerId {
+        kind: "Magnet",
+        serial: 1,
+        cell: IVec2::ZERO,
+    };
+    let (mut app, tower) = aura_app(magnet, &[Vec3::new(50.0, 0.0, 0.0)]);
+    app.world_mut().entity_mut(tower).insert((
+        TowerState::Rubble,
+        TowerHealth {
+            current: 0.0,
+            max: 100.0,
+        },
+    ));
+
+    assert_eq!(slow_time_over(&mut app, &magnet, 30), 0.0);
+}
+
+// ---------------------------------------------------------------------------
+// Layout at 1280x720: the tower panel and the wave preview don't touch
+// ---------------------------------------------------------------------------
+
+/// The game in a 1280x720 window, with no window system, renderer or log,
+/// in Classic `Playing`, Building. The UI lays itself out as in the game.
+fn game_at_1280x720() -> App {
+    let mut app = App::new();
+    app.add_plugins(
+        DefaultPlugins
+            .build()
+            .disable::<bevy::winit::WinitPlugin>()
+            .disable::<bevy::log::LogPlugin>()
+            .set(RenderPlugin {
+                render_creation: RenderCreation::Automatic(Box::new(WgpuSettings {
+                    backends: None,
+                    ..default()
+                })),
+                ..default()
+            })
+            .set(WindowPlugin {
+                primary_window: Some(Window {
+                    resolution: WindowResolution::new(1280, 720).with_scale_factor_override(1.0),
+                    ..default()
+                }),
+                exit_condition: ExitCondition::DontExit,
+                close_when_requested: false,
+                ..default()
+            })
+            .set(AssetPlugin {
+                watch_for_changes_override: Some(false),
+                ..default()
+            }),
+    );
+    bevy_td_sandbox::add_game_plugins(&mut app);
+    app.finish();
+    app.cleanup();
+    app.update();
+    set_game_state(&mut app, GameState::Playing);
+    app
+}
+
+/// The entity with the component `T`.
+fn single_with<T: Component>(app: &mut App) -> Entity {
+    let world = app.world_mut();
+    world
+        .query_filtered::<Entity, With<T>>()
+        .single(world)
+        .unwrap()
+}
+
+/// The top and the bottom of `entity`'s UI node, in logical pixels from
+/// the top of the window.
+fn node_span(app: &App, entity: Entity) -> (f32, f32) {
+    let node = component::<ComputedNode>(app, entity);
+    let center = component::<UiGlobalTransform>(app, entity).translation;
+    let half = node.size().y / 2.0;
+    let scale = node.inverse_scale_factor();
+    ((center.y - half) * scale, (center.y + half) * scale)
+}
+
+/// The tallest tower panel is a damaged tier 1 Mortar's, with its stats
+/// section. The tallest wave preview is the Building preview of the wave
+/// with the most enemy types. #78 measured them without the stats section.
+#[test]
+fn the_tallest_tower_panel_and_wave_preview_do_not_touch_at_1280x720() {
+    let mut app = game_at_1280x720();
+    let world = app.world_mut();
+    let mut waves = world.resource_mut::<WaveManager>();
+    let widest = (0..waves.waves.len())
+        .max_by_key(|&wave| waves.waves[wave].enemies.len())
+        .unwrap();
+    waves.current_wave = widest as u32;
+
+    // A Mortar placed for its cost and damaged, its Repair line showing.
+    let mortar = world
+        .run_system_once(|mut commands: Commands, registry: Res<TowerRegistry>| {
+            let blueprint = registry.blueprints.iter().find(|b| b.name == "Mortar");
+            spawn_preview(&mut commands, blueprint.unwrap())
+        })
+        .unwrap();
+    let cost = world.get::<BaseCost>(mortar).unwrap().0;
+    let id = TowerId {
+        kind: "Mortar",
+        serial: 1,
+        cell: IVec2::new(3, 3),
+    };
+    let mut tower = world.entity_mut(mortar);
+    tower
+        .insert((
+            TowerState::Active,
+            id,
+            TowerCost(cost),
+            GridCell { coord: id.cell },
+        ))
+        .remove::<PlacementValid>();
+    let mut health = tower.get_mut::<TowerHealth>().unwrap();
+    health.current = health.max * 0.4;
+    world.write_message(TowerPlaced { tower: id, cost });
+    app.update();
+    app.insert_resource(InspectedTower(Some(mortar)));
+    app.update();
+
+    let panel = single_with::<UpgradePanel>(&mut app);
+    let texts: Vec<String> = component::<Children>(&app, panel)
+        .iter()
+        .filter_map(|line| app.world().get::<Text>(line).map(|text| text.0.clone()))
+        .collect();
+    for line in ["PAID OFF: not yet", "[L] Reload", "[R] Repair"] {
+        assert!(
+            texts.iter().any(|text| text.starts_with(line)),
+            "no {line:?} in {texts:?}"
+        );
+    }
+    let (panel_top, panel_bottom) = node_span(&app, panel);
+    let preview = single_with::<WavePreviewPanel>(&mut app);
+    let (preview_top, preview_bottom) = node_span(&app, preview);
+    assert!(
+        preview_bottom < panel_top,
+        "the preview ({:.0} px, down to {preview_bottom:.0}) reaches the panel \
+         ({:.0} px, from {panel_top:.0})",
+        preview_bottom - preview_top,
+        panel_bottom - panel_top,
+    );
 }
