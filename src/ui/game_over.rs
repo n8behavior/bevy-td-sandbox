@@ -1,7 +1,13 @@
 //! The main menu, and the end-of-run screen: the run's summary and the
 //! tables of its report, one view at a time. Tab cycles the views
 //! ([`ReportView::cycle`]), and ←/→ turn the pages of the Towers view.
+//!
+//! The main menu starts Classic (Space) or Endless (E), and with an
+//! autosave, it shows a Load line ([`LoadOption`]): L loads the saved
+//! Classic run (`crate::save`).
 
+use crate::save::run::SaveNames;
+use crate::save::{Autosave, begin_load};
 use crate::states::{GameMode, GameState};
 use crate::stats::enemies::EnemyTypeRecords;
 use crate::stats::report::{
@@ -13,6 +19,11 @@ use crate::stats::waves::WaveRecords;
 use crate::ui::CAN_QUIT;
 use crate::wave::resources::WaveManager;
 use bevy::prelude::*;
+
+/// The main menu's Load line, `[L] Load: Wave 5, 340 scrap, 12 towers`,
+/// shown while the autosave holds a run ([`show_load_option`]).
+#[derive(Component)]
+pub struct LoadOption;
 
 pub fn setup_main_menu(mut commands: Commands) {
     commands.spawn((Camera2d, DespawnOnExit(GameState::MainMenu)));
@@ -46,6 +57,20 @@ pub fn setup_main_menu(mut commands: Commands) {
                 TextColor(Color::srgb(0.6, 0.6, 0.5)),
                 TextFont {
                     font_size: FontSize::Px(24.0),
+                    ..default()
+                },
+            ));
+
+            parent.spawn((
+                LoadOption,
+                Text::default(),
+                TextColor(Color::srgb(0.85, 0.75, 0.45)),
+                TextFont {
+                    font_size: FontSize::Px(22.0),
+                    ..default()
+                },
+                Node {
+                    display: Display::None,
                     ..default()
                 },
             ));
@@ -90,6 +115,46 @@ pub fn handle_main_menu_input(
     mut game_mode: ResMut<GameMode>,
 ) {
     apply_main_menu_keys(&keyboard, &mut next_state, &mut game_mode);
+}
+
+/// L in the main menu loads the autosave's run, in Classic. An autosave
+/// that can't load is cleared, and nothing starts.
+pub fn handle_load_input(
+    mut commands: Commands,
+    keyboard: Res<ButtonInput<KeyCode>>,
+    mut autosave: ResMut<Autosave>,
+    names: SaveNames,
+    mut next_state: ResMut<NextState<GameState>>,
+    mut game_mode: ResMut<GameMode>,
+) {
+    if keyboard.just_pressed(KeyCode::KeyL) && begin_load(&mut commands, &mut autosave, &names) {
+        *game_mode = GameMode::Classic;
+        next_state.set(GameState::Playing);
+    }
+}
+
+/// Shows the Load line while the autosave holds a run, with its label
+/// ([`Autosave::label`]), and hides it otherwise. It follows the autosave:
+/// the menu first appears before `PostStartup` checks it.
+pub fn show_load_option(
+    autosave: Res<Autosave>,
+    mut lines: Query<(&mut Text, &mut Node), With<LoadOption>>,
+) {
+    let label = autosave.label();
+    let display = if label.is_some() {
+        Display::Flex
+    } else {
+        Display::None
+    };
+    let label = label.unwrap_or_default();
+    for (mut text, mut node) in &mut lines {
+        if node.display != display {
+            node.display = display;
+        }
+        if text.0 != label {
+            text.0.clone_from(&label);
+        }
+    }
 }
 
 /// Whether the run that just ended was won: only a Classic run can be,

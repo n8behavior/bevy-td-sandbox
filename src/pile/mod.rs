@@ -17,6 +17,7 @@ pub use systems::{compute_pile_cells, nearest_edge_cell, nearest_pile_cell, pile
 use bevy::prelude::*;
 
 use crate::common::constants::*;
+use crate::save::restore::PendingLoad;
 use crate::states::{GameMode, GameState};
 use crate::tower::components::{CollectionAuraRingConfig, ScrapCollector};
 
@@ -49,22 +50,35 @@ impl Plugin for PilePlugin {
     }
 }
 
-pub fn init_pile(mut commands: Commands, config: Res<GridConfig>, game_mode: Res<GameMode>) {
+/// Starts the pile of a run with the mode's starting scrap, or with the
+/// saved wallet, growth total and radius for a load.
+pub fn init_pile(
+    mut commands: Commands,
+    config: Res<GridConfig>,
+    game_mode: Res<GameMode>,
+    load: Option<Res<PendingLoad>>,
+) {
     let starting_scrap = match *game_mode {
         GameMode::Classic => STARTING_SCRAP,
         GameMode::Endless => ENDLESS_STARTING_SCRAP,
     };
+    let (scrap, growth, radius) = match load {
+        Some(load) => {
+            let pile = load.run.pile;
+            (pile.scrap, pile.growth, pile.radius)
+        }
+        None => (
+            starting_scrap,
+            starting_scrap,
+            systems::pile_radius(starting_scrap),
+        ),
+    };
     let center = config.center();
-    let radius = systems::pile_radius(starting_scrap);
 
     let cells = systems::compute_pile_cells(center, radius as f32, config.width, config.height);
 
-    commands.insert_resource(PileScrap {
-        amount: starting_scrap,
-    });
-    commands.insert_resource(PileGrowth {
-        total: starting_scrap,
-    });
+    commands.insert_resource(PileScrap { amount: scrap });
+    commands.insert_resource(PileGrowth { total: growth });
     commands.insert_resource(PileState {
         cells,
         center,

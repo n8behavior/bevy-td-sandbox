@@ -11,7 +11,8 @@ path = "src/main.rs"
 test = false
 
 [dependencies]
-bevy = { version = "0.20", default-features = false, features = ["2d", "ui", "bevy_audio", "wav"] }
+# `bevy_settings` stores the autosave (src/save).
+bevy = { version = "0.20", default-features = false, features = ["2d", "ui", "bevy_audio", "wav", "bevy_settings"] }
 bevy_northstar = "0.8"
 rand = "0.10"
 # Tuning data files (src/tuning.rs). Bevy already depends on both.
@@ -22,6 +23,11 @@ serde = { version = "1", features = ["derive"] }
 # You must also pass `--cfg getrandom_backend="wasm_js"` in RUSTFLAGS for web builds.
 [target.wasm32-unknown-unknown.dependencies]
 getrandom = { version = "0.4", features = ["wasm_js"] }
+
+[dev-dependencies]
+# The TOML that bevy_settings writes the autosave to (src/save), at its
+# version, for the tests that read and write it as bevy_settings does.
+toml = "1.1"
 
 [features]
 default = ["native"]

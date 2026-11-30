@@ -6,6 +6,7 @@ use crate::enemy::events::{EnemyDied, EnemyEscaped, EnemySpawned};
 use crate::records::{
     DamageDealt, EnemyKilled, ScrapCollected, TowerDamaged, TowerPlaced, TowerSold,
 };
+use crate::save::restore::PendingLoad;
 use crate::states::GameMode;
 use crate::tower::components::TowerId;
 use crate::tower::events::TowerBecameRubble;
@@ -17,12 +18,27 @@ use super::towers::{RunMoment, ShownWave, TowerRecords};
 use super::waves::WaveRecords;
 
 /// Starts a run with zeroed `RunStats`, and no tower, enemy type or wave
-/// records.
-pub fn init_stats(mut commands: Commands, time: Res<Time>) {
-    commands.insert_resource(RunStats::new(time.elapsed_secs()));
-    commands.insert_resource(TowerRecords::default());
-    commands.insert_resource(EnemyTypeRecords::default());
-    commands.insert_resource(WaveRecords::default());
+/// records. A load starts with the saved ones, on this run's clock: its
+/// survival time, and the time as rubble of a tower still rubble, go on
+/// from where they were saved.
+pub fn init_stats(mut commands: Commands, time: Res<Time>, load: Option<Res<PendingLoad>>) {
+    let now = time.elapsed_secs();
+    let Some(load) = load else {
+        commands.insert_resource(RunStats::new(now));
+        commands.insert_resource(TowerRecords::default());
+        commands.insert_resource(EnemyTypeRecords::default());
+        commands.insert_resource(WaveRecords::default());
+        return;
+    };
+    let start_time = now - load.stats.survival_time_secs;
+    let (towers, waves) = load.records_from(start_time);
+    commands.insert_resource(RunStats {
+        start_time,
+        ..load.stats.clone()
+    });
+    commands.insert_resource(towers);
+    commands.insert_resource(load.enemy_records.clone());
+    commands.insert_resource(waves);
 }
 
 pub fn track_survival_time(mut stats: ResMut<RunStats>, time: Res<Time>) {

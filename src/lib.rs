@@ -19,6 +19,7 @@ pub mod pathfinding;
 pub mod pile;
 pub mod projectile;
 pub mod records;
+pub mod save;
 pub mod shader;
 pub mod states;
 pub mod stats;
@@ -43,6 +44,7 @@ use pathfinding::PathfindingPlugin;
 use pile::PilePlugin;
 use projectile::ProjectilePlugin;
 use records::RecordsPlugin;
+use save::{AutosaveStorePlugin, SavePlugin};
 use shader::ShaderPlugin;
 use states::{GameMode, GameState};
 use stats::StatsPlugin;
@@ -71,14 +73,16 @@ pub fn run() {
             })
             .set(ImagePlugin::default_nearest()),
     );
+    // Before the game: it loads the autosave as it builds.
+    app.add_plugins(AutosaveStorePlugin);
     add_game_plugins(&mut app);
     #[cfg(feature = "dev")]
     app.add_plugins(dev::DevPlugin);
     app.run();
 }
 
-/// Adds the game, without dev mode, to an app that has Bevy's
-/// `DefaultPlugins`.
+/// Adds the game, without dev mode and without the autosave's store
+/// (`AutosaveStorePlugin`), to an app that has Bevy's `DefaultPlugins`.
 pub fn add_game_plugins(app: &mut App) {
     app.add_plugins(NorthstarPlugin::<OrdinalNeighborhood>::default())
         .init_resource::<GameMode>()
@@ -106,5 +110,6 @@ pub fn add_game_plugins(app: &mut App) {
             ParticlesPlugin,
             ShapesPlugin,
             GameDiagnosticsPlugin,
+            SavePlugin,
         ));
 }

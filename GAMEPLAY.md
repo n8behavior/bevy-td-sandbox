@@ -8,6 +8,8 @@ Two game modes are available from the main menu:
 - **Classic Mode** (SPACE) — 20 waves with building phases between each
 - **Endless Mode** (E) — Continuous survival with escalating difficulty (see [Endless Mode](#endless-mode) below)
 
+A Classic run saves itself between waves, and **L** in the main menu loads it (see [Autosave and Load](#autosave-and-load)).
+
 ## The Basics (Classic Mode)
 
 You start with **250 scrap** and a pile in the center of the map, which grows as you collect scrap (see [The Pile](#the-pile)). Enemies spawn from the edges and path toward your pile. If they reach it, they **steal scrap and flee**. If your pile hits zero and there's no scrap left anywhere, it's game over.
@@ -38,6 +40,7 @@ There are **20 waves** of increasing difficulty. Clear the last one and the run 
 | **F11** | Toggle fullscreen (desktop only) |
 | **Tab** | Toggle HUD panels on/off / Next view (end-of-run screen) |
 | **Enter** | Start next wave (Building phase) |
+| **L** (main menu) | Load the autosave of a Classic run |
 | **Space** | Return to main menu (end-of-run screen) |
 | **← / →** | Turn the page of the Towers table (end-of-run screen) |
 | **Scroll Wheel** | Zoom in/out |
@@ -350,6 +353,33 @@ Idle: Magnet #1, TarPit #2
 - **Towers:** **upgraded** counts each upgrade bought (U, M or L), **lost** the towers turned to rubble, and **repaired** each repair bought.
 - **Top** names the 3 towers that dealt the most damage in that wave. **Idle** names the towers you still have that dealt no damage, picked up no scrap and slowed nothing in that wave: up to 3, then "and N more". A tower is named by its type and number: **ScrapGun #3** is the third Scrap Gun of the run.
 - Tab hides it with the other panels, and it goes when the next wave starts. There is none before wave 1, after the last wave or a lost one (the end-of-run screen shows then), or in Endless.
+
+## Autosave and Load
+
+A Classic run saves itself at the start of each Building phase: before wave 1, and after each wave. You can quit at any time and go on later from the main menu.
+
+- There is **one autosave**. A new Classic run replaces it at its first Building phase, and the end of a Classic run, won or lost, clears it. An Endless run never saves, and leaves a Classic autosave alone.
+- With an autosave, the main menu shows a **Load** line under the modes, with the wave, the scrap in your pile and the towers on the field (rubble included):
+
+  ```
+  [L] Load: Wave 5, 340 scrap, 12 towers
+  ```
+
+  Press **L** to load it.
+- A load starts at the **Building phase** of the autosave. If you quit during a wave, you start that wave again from its Building phase: the wave is not saved.
+- A load brings back the map and its terrain, your pile, the wave, every tower (its type, cell, upgrade tiers, HP, rubble and targeting mode), the run's stats, the records of each tower and each enemy type that the end-of-run report shows, and the summary of the wave before. Selling a loaded tower refunds the same share of what you paid for it and its upgrades as before the save.
+- A loaded tower takes the tower values of the game you load it in. With the same version of the game, it is the tower you saved.
+
+The autosave is a file, `autosave.toml`:
+
+| Platform | Where |
+|----------|-------|
+| **Windows** | `%LocalAppData%\io.github.n8behavior.bevy-td-sandbox\autosave.toml` |
+| **macOS** | `~/Library/Preferences/io.github.n8behavior.bevy-td-sandbox/autosave.toml` |
+| **Linux** | `~/.config/io.github.n8behavior.bevy-td-sandbox/autosave.toml` (under `$XDG_CONFIG_HOME` when it is set) |
+| **Web** | The browser's local storage for the game's site, under the key `io.github.n8behavior.bevy-td-sandbox-autosave`. Clearing the site's data deletes it. |
+
+Delete the file to delete the autosave. An autosave that the game can't load is ignored and cleared, and the main menu shows no Load line: a file edited by hand into an unknown tower, a cell off the map or a tier past the top, a file from another save version, or a file that is not a save.
 
 ## End-of-Run Stats
 

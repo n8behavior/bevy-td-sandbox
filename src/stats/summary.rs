@@ -184,7 +184,8 @@ pub fn spawn_wave_summary(commands: &mut Commands, record: &WaveRecord, hud: Hud
 
 /// On entering Building in Classic, shows the summary of the wave just
 /// played. The records are reset when a run starts, so the Building phase
-/// before wave 1 has none to show.
+/// before wave 1 has none to show. A load restores them, so its first
+/// Building phase shows the summary that the saved one showed.
 pub fn show_wave_summary(
     mut commands: Commands,
     mode: Res<GameMode>,

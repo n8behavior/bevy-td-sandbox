@@ -14,7 +14,8 @@ use crate::states::{GameState, PlayPhase};
 
 use super::resources::*;
 
-const TOTAL_WAVES: u32 = 20;
+/// The waves of a Classic run.
+pub const TOTAL_WAVES: u32 = 20;
 const BOSS_WAVE_INTERVAL: u32 = 5;
 const RUNNER_UNLOCK_WAVE: u32 = 3;
 const BRUTE_UNLOCK_WAVE: u32 = 6;
