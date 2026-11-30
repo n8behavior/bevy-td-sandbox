@@ -7,6 +7,8 @@ use crate::records::{
     DamageDealt, EnemyKilled, ScrapCollected, TowerDamaged, TowerPlaced, TowerSold,
 };
 use crate::states::GameMode;
+use crate::tower::components::TowerId;
+use crate::tower::events::TowerBecameRubble;
 use crate::wave::resources::WaveManager;
 
 use super::resources::RunStats;
@@ -62,8 +64,10 @@ pub fn count_tower_records(
     mode: Res<GameMode>,
     wave: Res<ShownWave>,
     endless: Option<Res<EndlessSpawner>>,
+    time: Res<Time>,
 ) {
     let now = RunMoment::now(*mode, &wave, endless.as_deref());
+    let elapsed = time.elapsed_secs();
     for record in placed.read() {
         records.count_placed(record);
     }
@@ -80,8 +84,27 @@ pub fn count_tower_records(
         records.count_hit(hit);
     }
     for sale in sold.read() {
-        records.count_sale(sale, now);
+        records.count_sale(sale, now, elapsed);
     }
+}
+
+/// Counts a tower turning to rubble into its record: the status, the
+/// count, and the start of its time as rubble.
+pub fn on_tower_rubble_stats(
+    rubble: On<TowerBecameRubble>,
+    ids: Query<&TowerId>,
+    mut records: ResMut<TowerRecords>,
+    time: Res<Time>,
+) {
+    if let Ok(id) = ids.get(rubble.entity) {
+        records.count_rubble(id, time.elapsed_secs());
+    }
+}
+
+/// On leaving Playing, ends the time as rubble of the towers still rubble,
+/// so the report of the run counts it until the end.
+pub fn end_tower_records(mut records: ResMut<TowerRecords>, time: Res<Time>) {
+    records.end_run(time.elapsed_secs());
 }
 
 /// Notes the wave number the HUD shows as a phase starts: [`ShownWave`].

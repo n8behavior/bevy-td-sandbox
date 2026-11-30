@@ -669,7 +669,8 @@ pub fn sync_collector_on_upgrade(
 pub const REPAIR_TEXT_COLOR: Color = Color::srgb(0.3, 0.9, 0.3);
 
 /// Press R to repair the inspected damaged tower. No gameplay record
-/// carries the cost, so it adds it to the tower's `TowerRecords` entry.
+/// carries a repair, so it counts the repair and its cost in the tower's
+/// `TowerRecords` entry, which ends the tower's time as rubble.
 #[allow(clippy::type_complexity)]
 pub fn apply_repair(
     mut commands: Commands,
@@ -695,6 +696,7 @@ pub fn apply_repair(
     mut run_stats: Option<ResMut<RunStats>>,
     mut tower_records: Option<ResMut<TowerRecords>>,
     rules: Res<TowerTypeRules>,
+    time: Res<Time>,
 ) {
     if !keyboard.just_pressed(KeyCode::KeyR) {
         return;
@@ -738,7 +740,7 @@ pub fn apply_repair(
         run_stats.repairs += 1;
     }
     if let (Some(records), Some(id)) = (tower_records.as_mut(), id) {
-        records.count_repair(id, repair_cost);
+        records.count_repair(id, repair_cost, time.elapsed_secs());
     }
 
     health.current = health.max;

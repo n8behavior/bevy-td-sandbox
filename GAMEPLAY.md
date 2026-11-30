@@ -36,9 +36,10 @@ There are **20 waves** of increasing difficulty. Clear the last one and the run 
 | **Escape** | Close inspection / Deselect tower |
 | **Escape x2** | Quit game (desktop only; confirmation banner appears after first press) |
 | **F11** | Toggle fullscreen (desktop only) |
-| **Tab** | Toggle HUD panels on/off |
+| **Tab** | Toggle HUD panels on/off / Next view (end-of-run screen) |
 | **Enter** | Start next wave (Building phase) |
 | **Space** | Return to main menu (end-of-run screen) |
+| **← / →** | Turn the page of the Towers table (end-of-run screen) |
 | **Scroll Wheel** | Zoom in/out |
 | **Middle Mouse Drag** | Pan camera |
 | **Home** | Reset camera |
@@ -352,15 +353,26 @@ Idle: Magnet #1, TarPit #2
 
 ## End-of-Run Stats
 
-When a run ends, a stats screen shows:
+When a run ends, a report screen shows **GAME OVER** when your pile ran dry, or **YOU SURVIVED** when a Classic run cleared all 20 waves. Below the title it shows one view at a time. Press **Tab** to show the next view: Summary → Towers → Waves in Classic, Summary → Towers in Endless. Each time you enter the screen, it opens on the Summary.
 
-- **GAME OVER** when your pile ran dry, or **YOU SURVIVED** when a Classic run cleared all 20 waves
-- **Waves Survived** (N / 20) in Classic, or **Survival time** (mm:ss) in Endless
-- **Total kills** broken down by enemy type
-- **Scrap collected** and **scrap spent**
-- **Towers placed** and **towers sold**
+- **Summary:** the run's totals.
+  - **Waves Survived** (N / 20) in Classic, or **Survival time** (mm:ss) in Endless
+  - **Total kills** broken down by enemy type
+  - **Scrap collected** and **scrap spent**
+  - **Towers placed** and **towers sold**
+- **Towers:** a table of every tower of the run, sold and rubble towers included, the most damage dealt first (towers that dealt the same damage are in the order you placed them). It shows 12 towers a page: **←** and **→** turn the page, and the line below the table says which page it is ("page 2/3"). The columns:
+  - **Tower:** its kind, number and cell, e.g. "ScrapGun #3 (61, 7)"
+  - **Status:** Active, Rubble or Sold, as the run ended
+  - **Cost**, **Return**, **Net** and **Paid off**, as in the tower panel. Paid off is "never" for a tower whose net never reached 0.
+  - **Kills:** its kill points, with one decimal
+  - **Damage** dealt and damage **Taken**
+  - **Rubbled:** the times it turned to rubble, and how long it was rubble, e.g. "2 (1:05)". A tower that was still rubble at the end of the run counts until the end.
+  - **Repairs:** the repairs bought, of a damaged tower or of rubble
+- **Waves** (Classic only): a table with a row per wave played, the wave that ended the run included. The columns are the wave, its time, the kills, the enemies that leaked, the scrap picked up and spent, the scrap lost (stolen and expired), the pile at the start of the round and at the end of the wave, and the towers that turned to rubble.
 
 Press **Space** to return to the main menu.
+
+The Towers and Waves tables are also printed to the log at `info` level when the run ends, one line per row, so every playtest leaves a record. On the web build they go to the browser console.
 
 ## Audio & Visual Feedback
 
