@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.10.0
+
+- Keep on-screen text ASCII: the default font has no other glyphs (#169)
+- Autosave a Classic run each Building phase, and load it with L (#167)
+- Stats phase 2c: towers against enemy types, and an Enemies view in the end-of-run report (#166)
+- Stats phase 2b: end-of-run report with tower and wave tables (#164)
+- Show a tower's HP with one decimal in the tower panel (#163)
+
+
 ## v0.9.0
 
 - Fix three small faults from #151: text color, shake between runs, a test goal (#160)
