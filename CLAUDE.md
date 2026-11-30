@@ -440,7 +440,17 @@ Gameplay facts follow "Events vs Messages" above:
   `slow_aura` add those where they happen. A `TowerBecameRubble` observer
   (`on_tower_rubble_stats`) counts rubble, and its time as rubble runs
   until a repair, a sale or the end of the run (`end_tower_records`, on
-  leaving Playing). The tower panel shows it (`stats::panel`).
+  leaving Playing). The tower panel shows it (`stats::panel`). Its damage
+  dealt, kill points and damage taken are also kept per enemy type
+  (`TowerRecord::matchups`, keyed by `EnemyName`).
+- `stats::enemies::EnemyTypeRecords` is what happened to each enemy type
+  in the run, keyed by `EnemyName`. Observers of `EnemySpawned`,
+  `EnemyDied` and `EnemyEscaped` count the spawns (a Boss's split
+  included), the leaks, the scrap lost and the time alive, from the
+  `SpawnedAt` that an enemy gets on its spawn (on `Time<Virtual>`).
+  `count_enemy_type_records` adds the damage of each `DamageDealt` under
+  its tower type, or under its terrain apart from the towers. The kills of
+  a type are `RunStats::kills`, not counted again.
 - `stats::waves::WaveRecords` is what happened in each Classic wave and
   the Building phase before it. `write_wave_record` writes it as the wave
   leaves Defending, after the diagnostics close their window of it, so
@@ -449,9 +459,10 @@ Gameplay facts follow "Events vs Messages" above:
   upgrades, repairs and per-tower deltas as differences of `RunStats` and
   `TowerRecords` over the round. The summary panel in the next Building
   phase shows it (`stats::summary`).
-- `stats::report` builds the rows of the end-of-run tables of towers and
-  waves from `TowerRecords` and `WaveRecords`, and prints them to the log
-  on entering GameOver. The end-of-run screen (`ui::game_over`) only lays
+- `stats::report` builds the rows of the end-of-run tables of towers,
+  enemy types and waves from `TowerRecords`, `EnemyTypeRecords` (with
+  `RunStats::kills`) and `WaveRecords`, and prints them to the log on
+  entering GameOver. The end-of-run screen (`ui::game_over`) only lays
   the rows out, one view at a time (`ReportScreen`).
 
 ## Diagnostics

@@ -353,7 +353,7 @@ Idle: Magnet #1, TarPit #2
 
 ## End-of-Run Stats
 
-When a run ends, a report screen shows **GAME OVER** when your pile ran dry, or **YOU SURVIVED** when a Classic run cleared all 20 waves. Below the title it shows one view at a time. Press **Tab** to show the next view: Summary → Towers → Waves in Classic, Summary → Towers in Endless. Each time you enter the screen, it opens on the Summary.
+When a run ends, a report screen shows **GAME OVER** when your pile ran dry, or **YOU SURVIVED** when a Classic run cleared all 20 waves. Below the title it shows one view at a time. Press **Tab** to show the next view: Summary → Towers → Enemies → Waves in Classic, Summary → Towers → Enemies in Endless. Each time you enter the screen, it opens on the Summary.
 
 - **Summary:** the run's totals.
   - **Waves Survived** (N / 20) in Classic, or **Survival time** (mm:ss) in Endless
@@ -366,13 +366,21 @@ When a run ends, a report screen shows **GAME OVER** when your pile ran dry, or 
   - **Cost**, **Return**, **Net** and **Paid off**, as in the tower panel. Paid off is "never" for a tower whose net never reached 0.
   - **Kills:** its kill points, with one decimal
   - **Damage** dealt and damage **Taken**
+  - **Best vs:** the enemy type it dealt the most damage to, with that type's share of its damage, e.g. "Brute 70%". It is "-" for a tower that dealt none.
   - **Rubbled:** the times it turned to rubble, and how long it was rubble, e.g. "2 (1:05)". A tower that was still rubble at the end of the run counts until the end.
   - **Repairs:** the repairs bought, of a damaged tower or of rubble
+- **Enemies:** a table with a row per enemy type of the run, the type that spawned the most first. The columns:
+  - **Enemy:** the type, e.g. "Runner"
+  - **Spawned:** the enemies of that type that spawned, the Shamblers that a Boss leaves behind included
+  - **Killed** and **Leaked:** the ones killed, and the ones that escaped off the map
+  - **Scrap lost:** the scrap its escaping thieves carried off the map
+  - **Avg alive:** the average time from spawn to death or escape, e.g. "0:21". Enemies still on the field when the run ended don't count. It is "-" when none died or escaped.
+  - **Top tower type:** the tower type that dealt that enemy type the most damage, with its share of all the damage the type took, e.g. "Railgun 64%". Terrain damage (a Radioactive cell) counts in the total, but is no tower type. It is "-" when no tower damaged the type.
 - **Waves** (Classic only): a table with a row per wave played, the wave that ended the run included. The columns are the wave, its time, the kills, the enemies that leaked, the scrap picked up and spent, the scrap lost (stolen and expired), the pile at the start of the round and at the end of the wave, and the towers that turned to rubble.
 
 Press **Space** to return to the main menu.
 
-The Towers and Waves tables are also printed to the log at `info` level when the run ends, one line per row, so every playtest leaves a record. On the web build they go to the browser console.
+The Towers, Enemies and Waves tables are also printed to the log at `info` level when the run ends, one line per row, so every playtest leaves a record. On the web build they go to the browser console.
 
 ## Audio & Visual Feedback
 

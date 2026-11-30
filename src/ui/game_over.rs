@@ -3,7 +3,10 @@
 //! ([`ReportView::cycle`]), and ←/→ turn the pages of the Towers view.
 
 use crate::states::{GameMode, GameState};
-use crate::stats::report::{TOWER_COLUMNS, WAVE_COLUMNS, tower_rows, wave_rows};
+use crate::stats::enemies::EnemyTypeRecords;
+use crate::stats::report::{
+    ENEMY_COLUMNS, TOWER_COLUMNS, WAVE_COLUMNS, enemy_rows, tower_rows, wave_rows,
+};
 use crate::stats::resources::RunStats;
 use crate::stats::towers::TowerRecords;
 use crate::stats::waves::WaveRecords;
@@ -123,6 +126,8 @@ pub enum ReportView {
     Summary,
     /// Every tower of the run, [`TOWER_ROWS_PER_PAGE`] a page.
     Towers,
+    /// Each enemy type of the run.
+    Enemies,
     /// Each wave of a Classic run.
     Waves,
 }
@@ -132,8 +137,8 @@ impl ReportView {
     /// has no waves.
     pub fn cycle(mode: GameMode) -> &'static [ReportView] {
         match mode {
-            GameMode::Classic => &[Self::Summary, Self::Towers, Self::Waves],
-            GameMode::Endless => &[Self::Summary, Self::Towers],
+            GameMode::Classic => &[Self::Summary, Self::Towers, Self::Enemies, Self::Waves],
+            GameMode::Endless => &[Self::Summary, Self::Towers, Self::Enemies],
         }
     }
 
@@ -266,6 +271,7 @@ pub fn show_report_view(
     stats: Option<Res<RunStats>>,
     wave_mgr: Option<Res<WaveManager>>,
     towers: Option<Res<TowerRecords>>,
+    enemies: Option<Res<EnemyTypeRecords>>,
     waves: Option<Res<WaveRecords>>,
 ) {
     let Ok(body) = bodies.single() else {
@@ -292,6 +298,18 @@ pub fn show_report_view(
                 spawn_table(view, &TOWER_COLUMNS, &towers[start..end]);
             }
             spawn_note(view, format!("page {}/{pages}", screen.page + 1));
+        }
+        ReportView::Enemies => {
+            spawn_heading(view, "ENEMIES");
+            let rows = match (enemies.as_deref(), stats.as_deref()) {
+                (Some(enemies), Some(stats)) => enemy_rows(enemies, stats),
+                _ => Vec::new(),
+            };
+            if rows.is_empty() {
+                spawn_note(view, "No enemy was spawned.".to_string());
+            } else {
+                spawn_table(view, &ENEMY_COLUMNS, &rows);
+            }
         }
         ReportView::Waves => {
             spawn_heading(view, "WAVES");
@@ -711,6 +729,7 @@ mod tests {
             .insert_resource(run_stats())
             .insert_resource(wave_manager_at(3))
             .insert_resource(towers)
+            .init_resource::<EnemyTypeRecords>()
             .insert_resource(waves)
             .add_plugins(GameOverPlugin);
         app.update();
@@ -787,7 +806,7 @@ mod tests {
     }
 
     #[test]
-    fn tab_cycles_summary_towers_and_waves_in_classic() {
+    fn tab_cycles_summary_towers_enemies_and_waves_in_classic() {
         let towers = tower_records(&[(tower("ScrapGun", 1), 10.0)]);
         let mut app = report_app(GameMode::Classic, towers, wave_records(3));
         assert_eq!(screen(&app).view, ReportView::Summary);
@@ -795,7 +814,7 @@ mod tests {
         assert!(hint(&mut app).starts_with("TAB: next view"));
 
         let mut seen = Vec::new();
-        for _ in 0..3 {
+        for _ in 0..4 {
             press(&mut app, KeyCode::Tab);
             seen.push((screen(&app).view, heading(&mut app)));
         }
@@ -803,6 +822,7 @@ mod tests {
             seen,
             [
                 (ReportView::Towers, "TOWERS".to_string()),
+                (ReportView::Enemies, "ENEMIES".to_string()),
                 (ReportView::Waves, "WAVES".to_string()),
                 (ReportView::Summary, "Waves Survived: 3 / 20".to_string()),
             ]
@@ -810,7 +830,7 @@ mod tests {
     }
 
     #[test]
-    fn tab_cycles_summary_and_towers_in_endless() {
+    fn tab_cycles_summary_towers_and_enemies_in_endless() {
         let towers = tower_records(&[(tower("ScrapGun", 1), 10.0)]);
         let mut app = report_app(GameMode::Endless, towers, WaveRecords::default());
         assert_eq!(heading(&mut app), "Survival Time: 02:05");
@@ -819,8 +839,59 @@ mod tests {
         assert_eq!(screen(&app).view, ReportView::Towers);
         assert_eq!(heading(&mut app), "TOWERS");
         press(&mut app, KeyCode::Tab);
+        assert_eq!(screen(&app).view, ReportView::Enemies);
+        assert_eq!(heading(&mut app), "ENEMIES");
+        press(&mut app, KeyCode::Tab);
         assert_eq!(screen(&app).view, ReportView::Summary, "no Waves view");
         assert_eq!(heading(&mut app), "Survival Time: 02:05");
+    }
+
+    #[test]
+    fn the_enemies_view_has_a_row_per_enemy_type() {
+        let mut app = report_app(GameMode::Classic, TowerRecords::default(), wave_records(3));
+        // `run_stats` killed 2 Runners and 3 Shamblers.
+        let mut enemies = EnemyTypeRecords::default();
+        for kind in [
+            "Shambler", "Runner", "Shambler", "Runner", "Shambler", "Runner",
+        ] {
+            enemies.count_spawn(Some(kind));
+        }
+        enemies.count_escape(Some("Runner"), 15);
+        for secs in [30.0, 34.0, 38.0] {
+            enemies.count_lifetime(Some("Shambler"), secs);
+        }
+        enemies.count_damage(&DamageDealt {
+            source: DamageSource::Tower(tower("Railgun", 1)),
+            target: Entity::PLACEHOLDER,
+            target_kind: Some("Shambler"),
+            raw: 90.0,
+            dealt: 90.0,
+            overkill: 0.0,
+        });
+        app.insert_resource(enemies);
+
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(heading(&mut app), "ENEMIES");
+        let rows = table(&mut app, ENEMY_COLUMNS.len());
+        assert_eq!(rows[0], ENEMY_COLUMNS);
+        assert_eq!(
+            rows[1..],
+            [
+                ["Runner", "3", "2", "1", "15", "-", "-"],
+                ["Shambler", "3", "3", "0", "0", "0:34", "Railgun 100%"],
+            ]
+        );
+        assert!(!hint(&mut app).contains("page"), "one page");
+    }
+
+    #[test]
+    fn the_enemies_view_says_so_when_no_enemy_spawned() {
+        let mut app = report_app(GameMode::Endless, TowerRecords::default(), wave_records(0));
+        app.world_mut().resource_mut::<RunStats>().kills.clear();
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(view_texts(&mut app), ["ENEMIES", "No enemy was spawned."]);
     }
 
     #[test]
@@ -884,7 +955,7 @@ mod tests {
                 ("Magnet #1 (1, 2)", "Sold"),
             ]
         );
-        assert_eq!(rows[2][9], "1 (0:30)", "rubbled once, for 30 s");
+        assert_eq!(rows[2][10], "1 (0:30)", "rubbled once, for 30 s");
         assert!(view_texts(&mut app).contains(&"page 1/1".to_string()));
         assert!(!hint(&mut app).contains("page"), "one page: no page keys");
     }
@@ -927,7 +998,7 @@ mod tests {
 
         // Tab back to the Towers view: at its first page.
         press(&mut app, KeyCode::ArrowRight);
-        for _ in 0..3 {
+        for _ in 0..ReportView::cycle(GameMode::Classic).len() {
             press(&mut app, KeyCode::Tab);
         }
         assert_eq!(screen(&app).view, ReportView::Towers);
@@ -955,6 +1026,8 @@ mod tests {
         );
 
         press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(heading(&mut app), "WAVES");
         let rows = table(&mut app, WAVE_COLUMNS.len());
         assert_eq!(rows[0], WAVE_COLUMNS);
         let waves: Vec<&str> = rows[1..].iter().map(|row| row[0].as_str()).collect();
