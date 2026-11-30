@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.9.0
+
+- Fix three small faults from #151: text color, shake between runs, a test goal (#160)
+- Stats phase 2a: per-wave records and a post-wave summary (#157)
+- End a shot in flight with its wave, and short-lived effects with the run (#155)
+- Let a tower type's stats.ron override the shared tower rules (#156)
+- Kill points: share each kill between the towers that damaged the enemy (#154)
+- Rename the Magnet pickup upgrade (M) to Pickup (#153)
+
+
 ## v0.8.0
 
 - Stats phase 1: per-tower records and a stats section in the tower panel (#146)
