@@ -141,7 +141,7 @@ fn tower_name(id: &TowerId) -> String {
 }
 
 /// Minutes and seconds, e.g. "1:42".
-fn format_duration(secs: f32) -> String {
+pub(crate) fn format_duration(secs: f32) -> String {
     let secs = secs.max(0.0) as u32;
     format!("{}:{:02}", secs / 60, secs % 60)
 }

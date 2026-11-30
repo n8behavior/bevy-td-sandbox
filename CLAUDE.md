@@ -435,10 +435,12 @@ Gameplay facts follow "Events vs Messages" above:
     tower (`sell_towers_under_pile`) both write `TowerSold`.
 - `stats::towers::TowerRecords` is what each placed tower did in the run,
   keyed by `TowerId`, and it outlives the tower. `count_tower_records`
-  reads the records into it. No record carries an upgrade's or a repair's
-  cost, or an aura's slow time: `apply_track_upgrade`, `apply_repair` and
-  `slow_aura` add those where they happen. The tower panel shows it
-  (`stats::panel`).
+  reads the records into it. No record carries an upgrade, a repair, or
+  an aura's slow time: `apply_track_upgrade`, `apply_repair` and
+  `slow_aura` add those where they happen. A `TowerBecameRubble` observer
+  (`on_tower_rubble_stats`) counts rubble, and its time as rubble runs
+  until a repair, a sale or the end of the run (`end_tower_records`, on
+  leaving Playing). The tower panel shows it (`stats::panel`).
 - `stats::waves::WaveRecords` is what happened in each Classic wave and
   the Building phase before it. `write_wave_record` writes it as the wave
   leaves Defending, after the diagnostics close their window of it, so
@@ -447,6 +449,10 @@ Gameplay facts follow "Events vs Messages" above:
   upgrades, repairs and per-tower deltas as differences of `RunStats` and
   `TowerRecords` over the round. The summary panel in the next Building
   phase shows it (`stats::summary`).
+- `stats::report` builds the rows of the end-of-run tables of towers and
+  waves from `TowerRecords` and `WaveRecords`, and prints them to the log
+  on entering GameOver. The end-of-run screen (`ui::game_over`) only lays
+  the rows out, one view at a time (`ReportScreen`).
 
 ## Diagnostics
 

@@ -63,7 +63,7 @@ use bevy_td_sandbox::states::{GameMode, GameState, PlayPhase};
 use bevy_td_sandbox::stats::resources::RunStats;
 use bevy_td_sandbox::stats::summary::{WaveSummaryPanel, spawn_wave_summary, summary_lines};
 use bevy_td_sandbox::stats::systems::on_enemy_escaped_stats;
-use bevy_td_sandbox::stats::towers::{TowerRecord, TowerStatus};
+use bevy_td_sandbox::stats::towers::{TowerRecord, TowerRecords, TowerStatus};
 use bevy_td_sandbox::stats::waves::{ScrapFlow, TowerCounts, WaveRecord, WaveRecords};
 use bevy_td_sandbox::terrain::components::{Terrain, TerrainMap};
 use bevy_td_sandbox::terrain::systems::{apply_puddle_slow, apply_radioactive_damage};
@@ -96,6 +96,9 @@ use bevy_td_sandbox::tower::upgrade::{
     setup_upgrade_panel, update_upgrade_panel,
 };
 use bevy_td_sandbox::tuning::{Tuned, TuningData, TuningFile, parse};
+use bevy_td_sandbox::ui::game_over::{
+    ReportBody, ReportHint, ReportScreen, ReportTable, ReportView,
+};
 use bevy_td_sandbox::ui::hud::*;
 use bevy_td_sandbox::ui::tower_menu::{
     PaletteCost, TowerPalette, TowerPaletteIndex, UNAFFORDABLE_COLOR, WavePreviewPanel,
@@ -5801,6 +5804,7 @@ fn repairs_add_to_the_towers_cost() {
     let rubble = (100.0 * rules.repair_rubble_cost_frac) as u32;
     let record = tower_record(&app, &id);
     assert_eq!(record.repairs_spent, damaged + rubble);
+    assert_eq!(record.repairs, 2, "a damaged tower's repair and rubble's");
     assert_eq!(record.invested, 100, "repairs are not in TowerCost");
     assert_eq!(record.cost(), 100 + damaged + rubble);
     let stats = app.world().resource::<RunStats>();
@@ -6446,6 +6450,121 @@ fn the_tallest_wave_summary_does_not_touch_the_tower_palette_at_1280x720() {
         "the summary (to {summary_right:.0} px) reaches the wave preview (from \
          {preview_left:.0} px)"
     );
+}
+
+/// The records of 25 towers with the widest cells of the Towers table: the
+/// longest kind, two-digit serials, three-digit cells and big numbers.
+fn widest_tower_records() -> TowerRecords {
+    let mut records = TowerRecords::default();
+    for serial in 75..100 {
+        let tower = TowerId {
+            kind: "Chain Lightning",
+            serial,
+            cell: IVec2::new(100 + serial as i32, serial as i32),
+        };
+        let source = DamageSource::Tower(tower);
+        records.count_placed(&TowerPlaced { tower, cost: 9_999 });
+        records.count_damage(&DamageDealt {
+            source,
+            target: Entity::PLACEHOLDER,
+            target_kind: Some("Boss"),
+            raw: 999_999.0,
+            dealt: 999_999.0,
+            overkill: 0.0,
+        });
+        records.count_kill(&EnemyKilled {
+            enemy: Entity::PLACEHOLDER,
+            kind: Some("Boss"),
+            killer: Some(source),
+            shares: vec![(source, 999.9)],
+            loot: 99,
+        });
+        records.count_hit(&TowerDamaged {
+            tower,
+            attacker: Entity::PLACEHOLDER,
+            attacker_kind: Some("Brute"),
+            raw: 9_999.0,
+            dealt: 9_999.0,
+            destroyed: true,
+        });
+        records.count_rubble(&tower, 0.0);
+        records.count_repair(&tower, 9_999, 3_599.0);
+        for _ in 0..98 {
+            records.count_repair(&tower, 1, 3_599.0);
+        }
+        records.count_pickup(
+            &ScrapCollected {
+                collector: Collector::Pile,
+                amount: 99_999,
+                dropped_by: Some(source),
+            },
+            None,
+        );
+    }
+    records
+}
+
+/// The record of wave `wave` with the widest cells of the Waves table.
+fn widest_wave_row(wave: u32) -> WaveRecord {
+    WaveRecord {
+        wave,
+        ..widest_wave_summary()
+    }
+}
+
+/// The game at the end-of-run screen of a Classic run of 20 waves, with
+/// the widest records, in `view`.
+fn report_at_1280x720(view: ReportView) -> App {
+    let mut app = game_at_1280x720();
+    app.insert_resource(widest_tower_records());
+    app.insert_resource(WaveRecords {
+        waves: (1..=20).map(widest_wave_row).collect(),
+    });
+    set_game_state(&mut app, GameState::GameOver);
+    app.world_mut().resource_mut::<ReportScreen>().view = view;
+    app.update();
+    app
+}
+
+/// The screen's title, its view and its hint are all inside the window,
+/// and the table is as wide as the window at most.
+fn assert_report_fits_1280x720(app: &mut App, rows: usize) {
+    let table = single_with::<ReportTable>(app);
+    assert_eq!(
+        component::<Children>(app, table).len() % rows,
+        0,
+        "{rows} rows, the header included"
+    );
+    let body = single_with::<ReportBody>(app);
+    let root = component::<ChildOf>(app, body).parent();
+    let title = component::<Children>(app, root)[0];
+    let (title_top, _) = node_span(app, title);
+    let hint = single_with::<ReportHint>(app);
+    let (_, hint_bottom) = node_span(app, hint);
+    assert!(
+        title_top >= 0.0 && hint_bottom <= 720.0,
+        "the screen runs from {title_top:.0} px to {hint_bottom:.0} px"
+    );
+    let (table_left, table_right) = node_x_span(app, table);
+    assert!(
+        table_left >= 0.0 && table_right <= 1280.0,
+        "the table runs from {table_left:.0} px to {table_right:.0} px"
+    );
+}
+
+#[test]
+fn the_waves_view_of_20_waves_fits_at_1280x720() {
+    let mut app = report_at_1280x720(ReportView::Waves);
+    assert_report_fits_1280x720(&mut app, 21);
+}
+
+#[test]
+fn a_page_of_the_widest_towers_fits_at_1280x720() {
+    let mut app = report_at_1280x720(ReportView::Towers);
+    let table = single_with::<ReportTable>(&mut app);
+    let cells = component::<Children>(&app, table).len();
+    assert_eq!(cells, 13 * 11, "the header and a page of 12 rows");
+    assert_report_fits_1280x720(&mut app, 13);
 }
 
 /// In the whole game, a Classic wave writes its record from the start of

@@ -57,11 +57,7 @@ impl Plugin for UIPlugin {
                     .run_if(resource_changed::<TowerRegistry>),
             )
             // Game over
-            .add_systems(OnEnter(GameState::GameOver), game_over::setup_game_over)
-            .add_systems(
-                Update,
-                game_over::handle_game_over_input.run_if(in_state(GameState::GameOver)),
-            );
+            .add_plugins(game_over::GameOverPlugin);
     }
 }
 

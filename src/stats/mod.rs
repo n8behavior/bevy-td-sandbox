@@ -23,14 +23,17 @@
 //! - `ScrapCollected`: the return. A drop counts for the tower that gave
 //!   the killing blow, whoever picks it up, and for the tower that picks it
 //!   up, once for a tower that is both. An expired drop counts for no one.
-//! - `TowerDamaged`: the damage taken, and rubble on the hit that destroys
-//!   the tower.
+//! - `TowerDamaged`: the damage taken.
 //! - `TowerSold`: the refund, added to the return, and the status `Sold`.
 //!
-//! No record carries an upgrade's or a repair's cost, or the slow time of
-//! an aura: `apply_track_upgrade`, `apply_repair` and `slow_aura` add them
-//! where they happen. The pile and terrain have no `TowerId`, so they get
-//! no tower record; `RunStats` still counts them.
+//! No record carries an upgrade or a repair, or the slow time of an aura:
+//! `apply_track_upgrade`, `apply_repair` and `slow_aura` add them where
+//! they happen. [`systems::on_tower_rubble_stats`] observes
+//! `TowerBecameRubble`: the status `Rubble`, the times turned to rubble,
+//! and the start of the time as rubble, which a repair, a sale or the end
+//! of the run ([`systems::end_tower_records`], on leaving Playing) ends.
+//! The pile and terrain have no `TowerId`, so they get no tower record;
+//! `RunStats` still counts them.
 //!
 //! A record notes when the tower paid off as the HUD shows it: the wave
 //! ([`towers::ShownWave`], noted as each phase starts) or the run time.
@@ -41,8 +44,13 @@
 //! from the diagnostics' window of it and the differences of `RunStats`
 //! and `TowerRecords` over its round, so it needs `GameDiagnosticsPlugin`
 //! too. [`summary`] shows it in the Building phase that follows.
+//!
+//! [`report`] builds the tables of the end-of-run report from
+//! `TowerRecords` and `WaveRecords`, and prints them to the log on entering
+//! GameOver.
 
 pub mod panel;
+pub mod report;
 pub mod resources;
 pub mod summary;
 pub mod systems;
@@ -79,6 +87,8 @@ impl Plugin for StatsPlugin {
                         .after(crate::pile::init_pile),
                 ),
             )
+            .add_systems(OnExit(GameState::Playing), systems::end_tower_records)
+            .add_systems(OnEnter(GameState::GameOver), report::log_run_report)
             .add_systems(
                 OnEnter(PlayPhase::Building),
                 (systems::note_shown_wave, summary::show_wave_summary),
@@ -104,12 +114,15 @@ impl Plugin for StatsPlugin {
                 systems::count_tower_records.run_if(in_state(GameState::Playing)),
             )
             .add_observer(systems::on_enemy_died_stats)
-            .add_observer(systems::on_enemy_escaped_stats);
+            .add_observer(systems::on_enemy_escaped_stats)
+            .add_observer(systems::on_tower_rubble_stats);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use bevy::time::TimeUpdateStrategy;
+
     use super::towers::{RunMoment, TowerRecords, TowerStatus};
     use super::*;
     use crate::endless::resources::EndlessSpawner;
@@ -121,6 +134,7 @@ mod tests {
     use crate::terrain::components::Terrain;
     use crate::test_helpers::{test_app, test_wave_manager, tower_record};
     use crate::tower::components::TowerId;
+    use crate::tower::events::TowerBecameRubble;
     use crate::wave::resources::WaveManager;
 
     const A: TowerId = TowerId {
@@ -339,5 +353,51 @@ mod tests {
         collect(&mut app, Collector::Tower(B), DamageSource::Tower(A), 15);
 
         assert_eq!(tower_record(&app, &B).paid_off, Some(RunMoment::Time(65.5)));
+    }
+
+    /// Turns the tower `id` to rubble, as `on_tower_becomes_rubble` does.
+    fn turn_to_rubble(app: &mut App, id: TowerId) {
+        let tower = app.world_mut().spawn(id).id();
+        app.world_mut().trigger(TowerBecameRubble { entity: tower });
+    }
+
+    #[test]
+    fn time_as_rubble_runs_until_the_sale_or_the_end_of_the_run() {
+        let mut app = stats_app(GameMode::Classic);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            250,
+        )));
+        place(&mut app, A, 50);
+        place(&mut app, B, 80);
+        turn_to_rubble(&mut app, A);
+        turn_to_rubble(&mut app, B);
+        assert_eq!(tower_record(&app, &A).status, TowerStatus::Rubble);
+        assert_eq!(tower_record(&app, &A).rubbled, 1);
+
+        for _ in 0..4 {
+            app.update();
+        }
+        // B is sold as rubble, in the fifth update.
+        app.world_mut().write_message(TowerSold {
+            tower: B,
+            refund: 10,
+        });
+        app.update();
+        for _ in 0..4 {
+            app.update();
+        }
+        // A is still rubble when the run ends, in the tenth update.
+        set_state(&mut app, GameState::GameOver);
+        for _ in 0..4 {
+            app.update();
+        }
+
+        let near = |secs: f32, expected: f32| (secs - expected).abs() < 1e-3;
+        let a = tower_record(&app, &A);
+        assert_eq!(a.status, TowerStatus::Rubble, "still rubble at the end");
+        assert!(near(a.rubble_secs, 2.5), "{} s, not 2.5 s", a.rubble_secs);
+        let b = tower_record(&app, &B);
+        assert_eq!(b.status, TowerStatus::Sold);
+        assert!(near(b.rubble_secs, 1.25), "{} s, not 1.25 s", b.rubble_secs);
     }
 }
