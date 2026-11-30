@@ -7,10 +7,15 @@
 //! Its time as rubble is measured on the clock of `Time::elapsed_secs`,
 //! from each time it turns to rubble to its repair, its sale or the end of
 //! the run ([`TowerRecords::end_run`]).
+//!
+//! Its damage dealt, kill points and damage taken are also split by enemy
+//! type ([`TowerRecord::matchups`]), keyed by `EnemyName`, so a new enemy
+//! type needs no code change.
 
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 
+use crate::diagnostics::resources::kind_name;
 use crate::endless::resources::EndlessSpawner;
 use crate::records::{
     Collector, DamageDealt, DamageSource, EnemyKilled, ScrapCollected, TowerDamaged, TowerPlaced,
@@ -58,6 +63,28 @@ impl RunMoment {
 #[derive(Resource, Default, Debug)]
 pub struct ShownWave(pub Option<u32>);
 
+/// What a tower did to the enemies of one type, and what they did to it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Matchup {
+    /// Health it removed from them, as [`TowerRecord::damage_dealt`].
+    pub damage_dealt: f32,
+    /// Its shares of their kills, as [`TowerRecord::kill_points`].
+    pub kill_points: f32,
+    /// Health they removed from it, as [`TowerRecord::damage_taken`].
+    pub damage_taken: f32,
+}
+
+impl Matchup {
+    /// Each count minus its count in `start`.
+    fn since(&self, start: &Matchup) -> Matchup {
+        Matchup {
+            damage_dealt: self.damage_dealt - start.damage_dealt,
+            kill_points: self.kill_points - start.kill_points,
+            damage_taken: self.damage_taken - start.damage_taken,
+        }
+    }
+}
+
 /// What one placed tower did during the run.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TowerRecord {
@@ -87,6 +114,11 @@ pub struct TowerRecord {
     pub damage_dealt: f32,
     /// Health enemies removed from it.
     pub damage_taken: f32,
+    /// Its damage dealt, kill points and damage taken, split by the type
+    /// (`EnemyName`) of the enemy each was dealt to or taken from. Over all
+    /// types they add up to [`Self::damage_dealt`], [`Self::kill_points`]
+    /// and [`Self::damage_taken`]. A type it never met has no entry.
+    pub matchups: HashMap<&'static str, Matchup>,
     /// Enemy-seconds spent inside its slow aura while it was operational:
     /// two enemies inside for 1 s count 2 s.
     pub slow_secs: f32,
@@ -117,6 +149,7 @@ impl TowerRecord {
             kill_points: 0.0,
             damage_dealt: 0.0,
             damage_taken: 0.0,
+            matchups: HashMap::default(),
             slow_secs: 0.0,
             rubbled: 0,
             repairs: 0,
@@ -157,12 +190,44 @@ impl TowerRecord {
             kill_points: self.kill_points - start.kill_points,
             damage_dealt: self.damage_dealt - start.damage_dealt,
             damage_taken: self.damage_taken - start.damage_taken,
+            matchups: self
+                .matchups
+                .iter()
+                .map(|(&kind, matchup)| {
+                    let before = start.matchups.get(kind).copied().unwrap_or_default();
+                    (kind, matchup.since(&before))
+                })
+                .collect(),
             slow_secs: self.slow_secs - start.slow_secs,
             rubbled: self.rubbled.saturating_sub(start.rubbled),
             repairs: self.repairs.saturating_sub(start.repairs),
             rubble_secs: self.rubble_secs - start.rubble_secs,
             ..self.clone()
         }
+    }
+
+    /// The enemy type it dealt the most damage to, with that type's share
+    /// of its damage dealt, from 0 to 1. A tie goes to the name first in
+    /// alphabetical order. `None` if it dealt no damage.
+    pub fn best_vs(&self) -> Option<(&'static str, f32)> {
+        if self.damage_dealt <= 0.0 {
+            return None;
+        }
+        self.matchups
+            .iter()
+            .filter(|(_, matchup)| matchup.damage_dealt > 0.0)
+            .max_by(|(a_kind, a), (b_kind, b)| {
+                a.damage_dealt
+                    .total_cmp(&b.damage_dealt)
+                    .then_with(|| b_kind.cmp(a_kind))
+            })
+            .map(|(&kind, matchup)| (kind, matchup.damage_dealt / self.damage_dealt))
+    }
+
+    /// Its counts against the enemy type `kind`, an `EnemyName` or a
+    /// record's copy of it.
+    fn matchup(&mut self, kind: Option<&'static str>) -> &mut Matchup {
+        self.matchups.entry(kind_name(kind)).or_default()
     }
 
     /// Notes `now` as the moment the tower paid off, the first time its net
@@ -291,23 +356,27 @@ impl TowerRecords {
         }
     }
 
-    /// Adds the health a tower's hit removed.
+    /// Adds the health a tower's hit removed, in all and against the type
+    /// of the enemy hit.
     pub fn count_damage(&mut self, hit: &DamageDealt) {
         if let DamageSource::Tower(tower) = hit.source
             && let Some(record) = self.0.get_mut(&tower)
         {
             record.damage_dealt += hit.dealt;
+            record.matchup(hit.target_kind).damage_dealt += hit.dealt;
         }
     }
 
-    /// Adds each tower's share of a kill to its kill points. A share of
-    /// terrain goes to no tower.
+    /// Adds each tower's share of a kill to its kill points, in all and
+    /// against the type of the enemy killed. A share of terrain goes to no
+    /// tower.
     pub fn count_kill(&mut self, kill: &EnemyKilled) {
         for &(source, share) in &kill.shares {
             if let DamageSource::Tower(tower) = source
                 && let Some(record) = self.0.get_mut(&tower)
             {
                 record.kill_points += share;
+                record.matchup(kill.kind).kill_points += share;
             }
         }
     }
@@ -330,12 +399,14 @@ impl TowerRecords {
         }
     }
 
-    /// Adds an enemy's attack to the damage the tower took. The hit that
-    /// destroys it doesn't make it rubble here: [`Self::count_rubble`]
-    /// does, on its `TowerBecameRubble`.
+    /// Adds an enemy's attack to the damage the tower took, in all and
+    /// from the attacker's type. The hit that destroys it doesn't make it
+    /// rubble here: [`Self::count_rubble`] does, on its
+    /// `TowerBecameRubble`.
     pub fn count_hit(&mut self, hit: &TowerDamaged) {
         if let Some(record) = self.0.get_mut(&hit.tower) {
             record.damage_taken += hit.dealt;
+            record.matchup(hit.attacker_kind).damage_taken += hit.dealt;
         }
     }
 
@@ -646,6 +717,146 @@ mod tests {
         );
     }
 
+    /// A hit of `dealt` by `source` on an enemy of type `kind`.
+    fn hit_on(source: DamageSource, kind: &'static str, dealt: f32) -> DamageDealt {
+        DamageDealt {
+            source,
+            target: Entity::PLACEHOLDER,
+            target_kind: Some(kind),
+            raw: dealt,
+            dealt,
+            overkill: 0.0,
+        }
+    }
+
+    /// The kill of an enemy of type `kind`, shared by `shares`.
+    fn kill_of(kind: &'static str, shares: Vec<(DamageSource, f32)>) -> EnemyKilled {
+        EnemyKilled {
+            enemy: Entity::PLACEHOLDER,
+            kind: Some(kind),
+            killer: shares.last().map(|&(source, _)| source),
+            shares,
+            loot: 10,
+        }
+    }
+
+    /// An attack of `dealt` on `tower` by an enemy of type `kind`.
+    fn attack_by(tower: TowerId, kind: &'static str, dealt: f32) -> TowerDamaged {
+        TowerDamaged {
+            tower,
+            attacker: Entity::PLACEHOLDER,
+            attacker_kind: Some(kind),
+            raw: dealt,
+            dealt,
+            destroyed: false,
+        }
+    }
+
+    #[test]
+    fn damage_kills_and_hits_add_to_the_matchup_of_the_enemy_type_of_the_right_tower() {
+        let gun = id("ScrapGun", 1);
+        let rail = id("Railgun", 2);
+        let mut records = placed(gun, 100);
+        records.count_placed(&TowerPlaced {
+            tower: rail,
+            cost: 150,
+        });
+        let (gun_source, rail_source) = (DamageSource::Tower(gun), DamageSource::Tower(rail));
+        let terrain = DamageSource::Terrain(Terrain::Radioactive);
+
+        records.count_damage(&hit_on(gun_source, "Runner", 12.0));
+        records.count_damage(&hit_on(gun_source, "Brute", 30.0));
+        records.count_damage(&hit_on(gun_source, "Runner", 8.0));
+        records.count_damage(&hit_on(rail_source, "Brute", 90.0));
+        records.count_damage(&hit_on(terrain, "Brute", 5.0));
+        records.count_kill(&kill_of("Runner", vec![(gun_source, 1.0)]));
+        records.count_kill(&kill_of(
+            "Brute",
+            vec![(terrain, 0.1), (gun_source, 0.2), (rail_source, 0.7)],
+        ));
+        records.count_hit(&attack_by(gun, "Brute", 25.0));
+        records.count_hit(&attack_by(rail, "Raider", 15.0));
+
+        let gun = records.get(&gun).unwrap();
+        let runner = Matchup {
+            damage_dealt: 20.0,
+            kill_points: 1.0,
+            damage_taken: 0.0,
+        };
+        let brute = Matchup {
+            damage_dealt: 30.0,
+            kill_points: 0.2,
+            damage_taken: 25.0,
+        };
+        assert_eq!(gun.matchups.len(), 2);
+        assert_eq!(gun.matchups["Runner"], runner);
+        assert_eq!(gun.matchups["Brute"], brute);
+
+        let rail = records.get(&rail).unwrap();
+        assert_eq!(rail.matchups.len(), 2);
+        assert_eq!(
+            rail.matchups["Brute"],
+            Matchup {
+                damage_dealt: 90.0,
+                kill_points: 0.7,
+                damage_taken: 0.0,
+            }
+        );
+        assert_eq!(
+            rail.matchups["Raider"],
+            Matchup {
+                damage_taken: 15.0,
+                ..default()
+            },
+            "a type that only attacked it"
+        );
+
+        for record in [gun, rail] {
+            let sum = |count: fn(&Matchup) -> f32| record.matchups.values().map(count).sum::<f32>();
+            assert_eq!(sum(|m| m.damage_dealt), record.damage_dealt);
+            assert_eq!(sum(|m| m.kill_points), record.kill_points);
+            assert_eq!(sum(|m| m.damage_taken), record.damage_taken);
+        }
+    }
+
+    #[test]
+    fn an_enemy_without_a_name_has_the_unnamed_matchup() {
+        let gun = id("ScrapGun", 1);
+        let mut records = placed(gun, 100);
+        records.count_damage(&DamageDealt {
+            target_kind: None,
+            ..hit_on(DamageSource::Tower(gun), "Runner", 4.0)
+        });
+        let record = records.get(&gun).unwrap();
+        assert_eq!(record.matchups[kind_name(None)].damage_dealt, 4.0);
+    }
+
+    #[test]
+    fn best_vs_is_the_type_it_dealt_the_most_damage_to_with_its_share() {
+        let gun = id("ScrapGun", 1);
+        let source = DamageSource::Tower(gun);
+        let mut records = placed(gun, 100);
+        assert_eq!(records.get(&gun).unwrap().best_vs(), None, "no damage");
+
+        records.count_hit(&attack_by(gun, "Brute", 40.0));
+        assert_eq!(
+            records.get(&gun).unwrap().best_vs(),
+            None,
+            "damage taken is not dealt"
+        );
+
+        records.count_damage(&hit_on(source, "Runner", 30.0));
+        records.count_damage(&hit_on(source, "Brute", 70.0));
+        assert_eq!(records.get(&gun).unwrap().best_vs(), Some(("Brute", 0.7)));
+
+        records.count_damage(&hit_on(source, "Runner", 40.0));
+        assert_eq!(
+            records.get(&gun).unwrap().best_vs(),
+            Some(("Brute", 0.5)),
+            "a tie goes to the first name"
+        );
+    }
+
     #[test]
     fn since_is_each_count_minus_its_count_at_the_start() {
         let gun = id("ScrapGun", 1);
@@ -705,6 +916,21 @@ mod tests {
         assert_eq!(delta.kill_points, 0.75);
         assert_eq!(delta.damage_dealt, 12.0);
         assert_eq!(delta.damage_taken, 20.0);
+        assert_eq!(
+            delta.matchups["Runner"],
+            Matchup {
+                damage_dealt: 12.0,
+                kill_points: 0.75,
+                damage_taken: 0.0,
+            }
+        );
+        assert_eq!(
+            delta.matchups["Brute"],
+            Matchup {
+                damage_taken: 20.0,
+                ..default()
+            }
+        );
         assert_eq!(delta.slow_secs, 1.5);
         assert_eq!(delta.rubbled, 2);
         assert_eq!(delta.repairs, 2);

@@ -60,6 +60,8 @@ use bevy_td_sandbox::records::{
 };
 use bevy_td_sandbox::shader::{CircleMaterial, CircleMesh};
 use bevy_td_sandbox::states::{GameMode, GameState, PlayPhase};
+use bevy_td_sandbox::stats::enemies::EnemyTypeRecords;
+use bevy_td_sandbox::stats::report::{ENEMY_COLUMNS, TOWER_COLUMNS, tower_rows};
 use bevy_td_sandbox::stats::resources::RunStats;
 use bevy_td_sandbox::stats::summary::{WaveSummaryPanel, spawn_wave_summary, summary_lines};
 use bevy_td_sandbox::stats::systems::on_enemy_escaped_stats;
@@ -6083,12 +6085,14 @@ fn a_drop_picked_up_in_its_last_frame_does_not_also_expire() {
     assert_eq!(stats.scrap_expired, 0);
 }
 
-/// A thief that escapes with stolen scrap adds it to the run's stats; one
-/// that escapes with nothing adds nothing.
+/// A thief that escapes with stolen scrap adds it to the run's stats and to
+/// the scrap lost by its type; one that escapes with nothing adds nothing.
+/// Both leak.
 #[test]
 fn an_escaping_thief_counts_the_scrap_it_carries_off() {
     let mut app = test_app();
     app.insert_resource(make_test_stats())
+        .init_resource::<EnemyTypeRecords>()
         .insert_resource(test_grid_config())
         .add_observer(on_enemy_escaped_stats)
         .add_systems(Update, enemy_escaped);
@@ -6096,6 +6100,7 @@ fn an_escaping_thief_counts_the_scrap_it_carries_off() {
     for stolen in [Some(7), None] {
         let mut thief = app.world_mut().spawn((
             Enemy,
+            EnemyName("Runner"),
             EnemyState::Fleeing,
             StealsScrap,
             Transform::from_translation(edge.extend(0.0)),
@@ -6110,6 +6115,9 @@ fn an_escaping_thief_counts_the_scrap_it_carries_off() {
     let mut enemies = app.world_mut().query_filtered::<(), With<Enemy>>();
     assert_eq!(enemies.iter(app.world()).count(), 0, "both escaped");
     assert_eq!(app.world().resource::<RunStats>().scrap_stolen, 7);
+    let runner = app.world().resource::<EnemyTypeRecords>().get("Runner");
+    let runner = runner.expect("a record of the Runners");
+    assert_eq!((runner.leaked, runner.scrap_lost), (2, 7));
 }
 
 /// Fixed ticks run, counted in `FixedUpdate`.
@@ -6453,7 +6461,8 @@ fn the_tallest_wave_summary_does_not_touch_the_tower_palette_at_1280x720() {
 }
 
 /// The records of 25 towers with the widest cells of the Towers table: the
-/// longest kind, two-digit serials, three-digit cells and big numbers.
+/// longest kind, two-digit serials, three-digit cells, big numbers, and
+/// all the damage on the longest enemy type.
 fn widest_tower_records() -> TowerRecords {
     let mut records = TowerRecords::default();
     for serial in 75..100 {
@@ -6467,7 +6476,7 @@ fn widest_tower_records() -> TowerRecords {
         records.count_damage(&DamageDealt {
             source,
             target: Entity::PLACEHOLDER,
-            target_kind: Some("Boss"),
+            target_kind: Some("Shambler"),
             raw: 999_999.0,
             dealt: 999_999.0,
             overkill: 0.0,
@@ -6512,11 +6521,47 @@ fn widest_wave_row(wave: u32) -> WaveRecord {
     }
 }
 
+/// The enemy types, with the longest name last.
+const ENEMY_TYPES: [&str; 5] = ["Boss", "Brute", "Runner", "Raider", "Shambler"];
+
+/// The records of every enemy type with the widest cells of the Enemies
+/// table: four- and five-digit counts, an hour alive, and the longest
+/// tower kind with all the damage.
+fn widest_enemy_type_records() -> EnemyTypeRecords {
+    let mut records = EnemyTypeRecords::default();
+    let tower = TowerId {
+        kind: "Chain Lightning",
+        serial: 99,
+        cell: IVec2::new(199, 99),
+    };
+    for kind in ENEMY_TYPES {
+        for _ in 0..9_999 {
+            records.count_spawn(Some(kind));
+            records.count_escape(Some(kind), 10);
+        }
+        records.count_lifetime(Some(kind), 3_599.0);
+        records.count_damage(&DamageDealt {
+            source: DamageSource::Tower(tower),
+            target: Entity::PLACEHOLDER,
+            target_kind: Some(kind),
+            raw: 999_999.0,
+            dealt: 999_999.0,
+            overkill: 0.0,
+        });
+    }
+    records
+}
+
 /// The game at the end-of-run screen of a Classic run of 20 waves, with
 /// the widest records, in `view`.
 fn report_at_1280x720(view: ReportView) -> App {
     let mut app = game_at_1280x720();
     app.insert_resource(widest_tower_records());
+    app.insert_resource(widest_enemy_type_records());
+    let mut stats = app.world_mut().resource_mut::<RunStats>();
+    for kind in ENEMY_TYPES {
+        stats.kills.insert(kind, 9_999);
+    }
     app.insert_resource(WaveRecords {
         waves: (1..=20).map(widest_wave_row).collect(),
     });
@@ -6563,8 +6608,23 @@ fn a_page_of_the_widest_towers_fits_at_1280x720() {
     let mut app = report_at_1280x720(ReportView::Towers);
     let table = single_with::<ReportTable>(&mut app);
     let cells = component::<Children>(&app, table).len();
-    assert_eq!(cells, 13 * 11, "the header and a page of 12 rows");
+    assert_eq!(
+        cells,
+        13 * TOWER_COLUMNS.len(),
+        "the header and a page of 12 rows"
+    );
+    let row = &tower_rows(app.world().resource::<TowerRecords>())[0];
+    assert_eq!(row[8], "Shambler 100%", "the widest Best vs");
     assert_report_fits_1280x720(&mut app, 13);
+}
+
+#[test]
+fn the_enemies_view_of_the_widest_types_fits_at_1280x720() {
+    let mut app = report_at_1280x720(ReportView::Enemies);
+    let table = single_with::<ReportTable>(&mut app);
+    let cells = component::<Children>(&app, table).len();
+    assert_eq!(cells, 6 * ENEMY_COLUMNS.len(), "the header and 5 types");
+    assert_report_fits_1280x720(&mut app, 6);
 }
 
 /// In the whole game, a Classic wave writes its record from the start of
