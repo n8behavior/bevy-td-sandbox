@@ -911,7 +911,7 @@ pub fn rebuild_common_stats(
             let value = if *tower_state == TowerState::Rubble {
                 "RUBBLE".to_string()
             } else {
-                format!("{:.0}/{:.0}", h.current, h.max)
+                format!("{:.1}/{:.1}", h.current, h.max)
             };
             panel.common.push(StatLine {
                 label: "HP",
@@ -1628,6 +1628,42 @@ mod tests {
             .set_shared(rules);
         app.update();
         assert_eq!(next_tier(&app, tower, "DMG"), "15", "10 × 1.5 / 1.0");
+    }
+
+    /// The HP row shows current and max HP with one decimal, and a rubble
+    /// tower shows `RUBBLE`.
+    #[test]
+    fn hp_row_shows_one_decimal() {
+        let mut app = App::new();
+        insert_tower_rules(&mut app);
+        app.add_systems(Update, rebuild_common_stats);
+        let mut spawn = |state: TowerState, current: f32| {
+            app.world_mut()
+                .spawn((
+                    Tower,
+                    state,
+                    UpgradeTrack::<Primary>::default(),
+                    TowerHealth {
+                        current,
+                        max: 150.0,
+                    },
+                    PanelStats::default(),
+                ))
+                .id()
+        };
+        let damaged = spawn(TowerState::Active, 112.5);
+        let full = spawn(TowerState::Active, 150.0);
+        let rubble = spawn(TowerState::Rubble, 0.0);
+        app.update();
+
+        let hp = |tower: Entity| {
+            let panel = app.world().get::<PanelStats>(tower).unwrap();
+            let line = panel.common.iter().find(|l| l.label == "HP");
+            line.expect("no HP row").value.clone()
+        };
+        assert_eq!(hp(damaged), "112.5/150.0");
+        assert_eq!(hp(full), "150.0/150.0");
+        assert_eq!(hp(rubble), "RUBBLE");
     }
 
     // -- sell_refund --
