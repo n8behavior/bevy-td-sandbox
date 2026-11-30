@@ -182,6 +182,15 @@ TextFont { font_size: FontSize::Px(18.0), ..default() }
 
 `TextFont::default()` is `FontSize::Rem(1.)` (20px at the default `RemSize`).
 
+**On-screen text is ASCII.** The game loads no font, so every text uses
+Bevy's default font, `FiraMono-subset.ttf`, which has glyphs for ASCII
+only. Any other character shows as a missing glyph, on every platform.
+Write `LEFT/RIGHT`, not arrows, `x`, not `×`, and `,` or `|`, not `·`.
+This holds for each `Text`, `Text2d` and `TextSpan`, dev mode's
+included. Logs, comments, docs and test messages may use any character.
+The `*_is_ascii` tests in `tests/systems.rs` build each screen of a run
+and check its text (`assert_ascii_screen`); a new screen joins them.
+
 ### UI Buttons
 
 `bevy::ui::Button` and `Interaction` are deprecated. Use the headless widget,

@@ -114,7 +114,7 @@ use bevy_td_sandbox::tower::upgrade::{
 };
 use bevy_td_sandbox::tuning::{Tuned, TuningData, TuningFile, parse};
 use bevy_td_sandbox::ui::game_over::{
-    LoadOption, ReportBody, ReportHint, ReportScreen, ReportTable, ReportView,
+    LoadOption, ReportBody, ReportHint, ReportScreen, ReportTable, ReportView, tower_pages,
 };
 use bevy_td_sandbox::ui::hud::*;
 use bevy_td_sandbox::ui::tower_menu::{
@@ -8400,4 +8400,212 @@ fn a_load_grows_the_pile_as_the_saved_run_did() {
     };
     assert_eq!(sold(&loaded), [TowerStatus::Sold]);
     assert_eq!(sold(&played), [TowerStatus::Sold]);
+}
+
+// ---------------------------------------------------------------------------
+// On-screen text is ASCII: the default font has no other glyphs (#165)
+// ---------------------------------------------------------------------------
+
+/// Every text of the app: each `Text`, `Text2d` and `TextSpan`, shown or
+/// hidden.
+fn all_texts(app: &mut App) -> Vec<String> {
+    let world = app.world_mut();
+    let mut texts: Vec<String> = world
+        .query::<&Text>()
+        .iter(world)
+        .map(|text| text.0.clone())
+        .collect();
+    texts.extend(
+        world
+            .query::<&Text2d>()
+            .iter(world)
+            .map(|text| text.0.clone()),
+    );
+    texts.extend(
+        world
+            .query::<&TextSpan>()
+            .iter(world)
+            .map(|text| text.0.clone()),
+    );
+    texts
+}
+
+/// The characters of `texts` that are not ASCII, each with its text, as
+/// `'·' (U+00B7) in "Wave 5 · 340 scrap"`.
+fn non_ascii(texts: &[String]) -> Vec<String> {
+    texts
+        .iter()
+        .flat_map(|text| {
+            let mut chars: Vec<char> = text.chars().filter(|c| !c.is_ascii()).collect();
+            chars.sort();
+            chars.dedup();
+            chars
+                .into_iter()
+                .map(move |c| format!("{c:?} (U+{:04X}) in {text:?}", c as u32))
+        })
+        .collect()
+}
+
+/// Asserts that `screen` is up, a text of `app` holding `shows`, and that
+/// each text is ASCII. The game loads no font, and Bevy's default one has
+/// glyphs for ASCII alone: any other character shows as a missing glyph.
+fn assert_ascii_screen(app: &mut App, screen: &str, shows: &str) {
+    let texts = all_texts(app);
+    assert!(
+        texts.iter().any(|text| text.contains(shows)),
+        "{screen}: no text holds {shows:?}, in {texts:?}"
+    );
+    let missing = non_ascii(&texts);
+    assert!(
+        missing.is_empty(),
+        "{screen}: the default font has no glyph for {}",
+        missing.join(", ")
+    );
+}
+
+/// The check names each character that the default font can't draw, in
+/// a `Text`, a `Text2d` and a `TextSpan`, and nothing else.
+#[test]
+fn the_ascii_check_names_each_character_the_default_font_lacks() {
+    let mut app = App::new();
+    app.world_mut()
+        .spawn(Text::new("[L] Load: Wave 5 · 340 scrap · 12 towers"));
+    app.world_mut().spawn(Text2d::new("10 × 3"));
+    app.world_mut().spawn(TextSpan::new("← / →: page"));
+    app.world_mut()
+        .spawn(Text::new("[L] Load: Wave 5, 340 scrap"));
+
+    let mut missing = non_ascii(&all_texts(&mut app));
+    missing.sort();
+
+    assert_eq!(
+        missing,
+        [
+            "'·' (U+00B7) in \"[L] Load: Wave 5 · 340 scrap · 12 towers\"",
+            "'×' (U+00D7) in \"10 × 3\"",
+            "'←' (U+2190) in \"← / →: page\"",
+            "'→' (U+2192) in \"← / →: page\"",
+        ]
+    );
+}
+
+/// Shows each view of the end-of-run report, as Tab does, and each page
+/// of its Towers view, and asserts that each is ASCII. The Summary view
+/// shows `headline`.
+fn assert_each_report_view_is_ascii(app: &mut App, mode: GameMode, headline: &str) {
+    for (index, &view) in ReportView::cycle(mode).iter().enumerate() {
+        if index > 0 {
+            type_key(app, KeyCode::Tab);
+        }
+        assert_eq!(app.world().resource::<ReportScreen>().view, view);
+        let shows = match view {
+            ReportView::Summary => headline,
+            ReportView::Towers => "TOWERS",
+            ReportView::Enemies => "ENEMIES",
+            ReportView::Waves => "WAVES",
+        };
+        assert_ascii_screen(app, &format!("the {view:?} view"), shows);
+        if view == ReportView::Towers {
+            let pages = tower_pages(app.world().resource::<TowerRecords>().len());
+            for page in 2..=pages {
+                type_key(app, KeyCode::ArrowRight);
+                assert_ascii_screen(
+                    app,
+                    &format!("page {page} of the Towers view"),
+                    &format!("page {page}/{pages}"),
+                );
+            }
+        }
+    }
+}
+
+/// Every screen of a Classic run is ASCII: the main menu with its Load
+/// line, Building with the wave summary, the panel of each tower type,
+/// Defending, and each view of the end-of-run report of a won run.
+#[test]
+fn every_screen_of_a_classic_run_is_ascii() {
+    let mut app = game_in_menu(full_autosave());
+    assert_ascii_screen(&mut app, "the main menu", "[L] Load: Wave 5");
+
+    // The load's first Building phase shows the summary of its wave 4.
+    type_key(&mut app, KeyCode::KeyL);
+    assert_ascii_screen(&mut app, "Building", "== WAVE 4 DONE");
+
+    // A tower of each type, damaged so that its panel offers a repair,
+    // next to the four of the save, one of them rubble. Each panel shows
+    // before and after an upgrade.
+    app.world_mut().resource_mut::<PileScrap>().amount = 100_000;
+    let names: Vec<&str> = app
+        .world()
+        .resource::<TowerRegistry>()
+        .blueprints
+        .iter()
+        .map(|blueprint| blueprint.name)
+        .collect();
+    for (name, cell) in names.iter().zip(free_cells(&app, names.len())) {
+        let tower = place_in_game(&mut app, name, cell);
+        // A Tar Pit has no HP.
+        if let Some(mut health) = app.world_mut().get_mut::<TowerHealth>(tower) {
+            health.current = health.max / 2.0;
+        }
+    }
+    type_key(&mut app, KeyCode::Escape);
+    let world = app.world_mut();
+    let mut towers: Vec<TowerId> = world.query::<&TowerId>().iter(world).copied().collect();
+    towers.sort_by_key(|id| (id.kind, id.serial));
+    assert_eq!(towers.len(), names.len() + 4);
+    for id in towers {
+        point_at_cell(&mut app, id.cell);
+        click(&mut app, MouseButton::Left);
+        let inspected = app.world().resource::<InspectedTower>().0;
+        assert_eq!(
+            inspected.map(|tower| *component::<TowerId>(&app, tower)),
+            Some(id)
+        );
+        let screen = format!("the panel of {} #{}", id.kind, id.serial);
+        let header = format!("== {} (Tier", id.kind);
+        assert_ascii_screen(&mut app, &screen, &header);
+        type_key(&mut app, Primary::KEY);
+        assert_ascii_screen(&mut app, &format!("{screen}, upgraded"), &header);
+    }
+
+    play_empty_wave(&mut app, |app| {
+        assert_ascii_screen(app, "Defending", "Enemies: ");
+    });
+    assert_ascii_screen(&mut app, "Building after a wave", "== WAVE 5 DONE");
+
+    let last = app.world().resource::<WaveManager>().waves.len() as u32 - 1;
+    app.world_mut().resource_mut::<WaveManager>().current_wave = last;
+    play_empty_wave(&mut app, |_| {});
+    assert_eq!(game_state(&app), GameState::GameOver);
+    assert_ascii_screen(&mut app, "the end of a won run", "YOU SURVIVED");
+    assert_each_report_view_is_ascii(&mut app, GameMode::Classic, "Waves Survived");
+}
+
+/// Every screen of an Endless run is ASCII: the main menu without a Load
+/// line, the HUD, and each view of the end-of-run report of a lost run.
+#[test]
+fn every_screen_of_an_endless_run_is_ascii() {
+    let mut app = game_in_menu(Autosave::cleared());
+    assert_ascii_screen(&mut app, "the main menu", "[E] Endless Mode");
+
+    type_key(&mut app, KeyCode::KeyE);
+    app.update();
+    assert_eq!(phase(&app), PlayPhase::Defending);
+    assert_ascii_screen(&mut app, "the Endless HUD", "ENDLESS");
+
+    app.world_mut().resource_mut::<PileScrap>().amount = 0;
+    update_until(&mut app, |world| {
+        *world.resource::<State<GameState>>().get() == GameState::GameOver
+    });
+    assert_ascii_screen(&mut app, "the end of a lost run", "GAME OVER");
+    assert_each_report_view_is_ascii(&mut app, GameMode::Endless, "Survival Time");
+}
+
+/// Each view of the widest end-of-run report is ASCII, with every enemy
+/// type and the three pages of its 25 towers.
+#[test]
+fn every_page_of_the_widest_report_is_ascii() {
+    let mut app = report_at_1280x720(ReportView::Summary);
+    assert_each_report_view_is_ascii(&mut app, GameMode::Classic, "Waves Survived");
 }
