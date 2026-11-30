@@ -85,9 +85,17 @@ impl EnemyTypeRecord {
 }
 
 /// The record of each enemy type of this run, keyed by `EnemyName`. A
-/// fresh one is inserted when a run starts.
+/// fresh one is inserted when a run starts, or the saved one when it is a
+/// load.
 #[derive(Resource, Clone, Default, Debug)]
 pub struct EnemyTypeRecords(HashMap<&'static str, EnemyTypeRecord>);
+
+/// The records of a saved run, by enemy type.
+impl FromIterator<(&'static str, EnemyTypeRecord)> for EnemyTypeRecords {
+    fn from_iter<I: IntoIterator<Item = (&'static str, EnemyTypeRecord)>>(records: I) -> Self {
+        Self(records.into_iter().collect())
+    }
+}
 
 impl EnemyTypeRecords {
     /// The record of the enemy type `kind`, if anything happened to it.

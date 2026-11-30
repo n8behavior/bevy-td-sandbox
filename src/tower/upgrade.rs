@@ -55,7 +55,9 @@ pub trait UpgradeKind: Send + Sync + 'static {
     /// Highest tier value the track can reach (inclusive). The tables of
     /// the track in `Self::Tuning` are validated against it.
     const MAX_TIER: u8;
-    /// Human-readable label used by the floating-text feedback.
+    /// Human-readable label used by the floating-text feedback. It is also
+    /// the track's key in an autosave (`crate::save`), so a new name makes
+    /// the saved tiers of the old one unloadable.
     const LABEL: &'static str;
     /// Color of the floating-text feedback shown on upgrade.
     const FLOAT_COLOR: Color;
@@ -110,11 +112,14 @@ impl<K: UpgradeKind> Default for UpgradeTrack<K> {
 /// scalers listen on this message and apply domain-specific scaling using
 /// the `old_tier` / `new_tier` ratio against their own multiplier table.
 ///
-/// **Idempotency contract:** callers (i.e. `apply_track_upgrade::<K>`)
-/// must emit exactly once per tier transition. Per-capability scalers
-/// apply ratio math (`live *= MULT[new] / MULT[old]`) and are NOT
-/// idempotent — emitting the same message twice double-applies the
-/// scaling.
+/// **Idempotency contract:** callers (`apply_track_upgrade::<K>`, and a
+/// load's `crate::save::restore::restore_track::<K>`) must emit exactly
+/// once per tier transition. Per-capability scalers apply ratio math
+/// (`live *= MULT[new] / MULT[old]`) and are NOT idempotent — emitting
+/// the same message twice double-applies the scaling. The ratio math lets
+/// one message jump tiers: a load writes one from tier 0 to the saved
+/// tier, and a scaler with an effect of play only (a flash) skips a tower
+/// that is `Restored`.
 #[derive(Message, Debug)]
 pub struct UpgradeApplied<K: UpgradeKind> {
     pub tower: Entity,
@@ -317,13 +322,14 @@ impl UpgradeKind for Pickup {
 }
 
 /// Per-capability scaler for the Pickup track: scales `ScrapCollector.range`
-/// using the pickup-tier ratio and refreshes the collection-aura ring.
+/// using the pickup-tier ratio and refreshes the collection-aura ring. A
+/// tower that a load restores has no ring yet in its first frame.
 pub fn scale_pickup_on_track(
     mut events: MessageReader<UpgradeApplied<Pickup>>,
     mut commands: Commands,
     mut towers: Query<(
         &mut ScrapCollector,
-        &Children,
+        Option<&Children>,
         Option<&CollectionAuraRingConfig>,
         Option<&TowerName>,
     )>,
@@ -337,7 +343,7 @@ pub fn scale_pickup_on_track(
         let range = &rules.of_tower(name).pickup.range;
         collector.range *= tier_ratio(range, ev.old_tier, ev.new_tier);
 
-        for child in children.iter() {
+        for &child in children.into_iter().flatten() {
             if collection_auras.contains(child) {
                 commands.entity(child).despawn();
             }
@@ -584,31 +590,34 @@ pub fn inspect_tower(
 /// upgrade: refreshes the range/aura ring config (so visuals scale with
 /// the new range) and triggers the white-flash sprite tween into the new
 /// tier color. Stat scaling lives in the other `scale_*_on_tier` systems.
+/// A tier that a load restores refreshes the rings but does not flash:
+/// `settle_restored_towers` gives the tower its color.
 #[allow(clippy::type_complexity)]
 pub fn scale_primary_visuals_on_upgrade(
     mut events: MessageReader<UpgradeApplied<Primary>>,
     mut commands: Commands,
     mut towers: Query<(
         &TowerColor,
-        &Children,
+        Option<&Children>,
         &mut Sprite,
         Option<&RangeRingConfig>,
         Option<&SlowAuraRingConfig>,
         Option<&TowerName>,
+        Has<Restored>,
     )>,
     range_rings: Query<Entity, With<RangeRing>>,
     aura_visuals: Query<Entity, With<AuraVisual>>,
     rules: Res<TowerTypeRules>,
 ) {
     for ev in events.read() {
-        let Ok((tower_color, children, mut sprite, range_ring, aura_ring, name)) =
+        let Ok((tower_color, children, mut sprite, range_ring, aura_ring, name, restored)) =
             towers.get_mut(ev.tower)
         else {
             continue;
         };
 
         // Despawn old ring children before re-inserting configs.
-        for child in children.iter() {
+        for &child in children.into_iter().flatten() {
             if range_rings.contains(child) || aura_visuals.contains(child) {
                 commands.entity(child).despawn();
             }
@@ -632,6 +641,9 @@ pub fn scale_primary_visuals_on_upgrade(
             });
         }
 
+        if restored {
+            continue;
+        }
         // Visual feedback: white flash tweening into the new tier color.
         let new_color = tier_color(tower_color.0, ev.new_tier);
         sprite.color = Color::WHITE;

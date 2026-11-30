@@ -30,7 +30,16 @@ impl Plugin for UIPlugin {
             .add_systems(OnEnter(GameState::MainMenu), game_over::setup_main_menu)
             .add_systems(
                 Update,
-                game_over::handle_main_menu_input.run_if(in_state(GameState::MainMenu)),
+                (
+                    // L last: a load is Classic, whatever else is pressed.
+                    (
+                        game_over::handle_main_menu_input,
+                        game_over::handle_load_input,
+                    )
+                        .chain(),
+                    game_over::show_load_option,
+                )
+                    .run_if(in_state(GameState::MainMenu)),
             )
             // Playing - HUD, tower palette
             .add_systems(

@@ -3,6 +3,7 @@ use bevy::prelude::*;
 use bevy_northstar::prelude::*;
 
 use crate::common::constants::*;
+use crate::common::shapes::Shape;
 use crate::enemy::components::SpawnAnimation;
 use crate::grid::components::GridCell;
 use crate::grid::systems::{grid_to_world_cfg, world_to_grid};
@@ -11,6 +12,7 @@ use crate::pile::events::PileGrew;
 use crate::pile::resources::{PileScrap, PileState};
 use crate::pile::spending::Spending;
 use crate::records::{TowerPlaced, TowerSold};
+use crate::save::restore::PendingLoad;
 use crate::states::GameState;
 use crate::stats::resources::RunStats;
 
@@ -119,6 +121,7 @@ pub fn handle_tower_selection(
 /// Spawns the placement preview of `blueprint`: a see-through tower, hidden
 /// until `update_placing_tower` moves it to the cursor. A click places the
 /// preview itself, so the tower keeps the values that `spawn_fn` gave it.
+/// A load places one too, for each saved tower ([`PlaceTower`]).
 pub fn spawn_preview(commands: &mut Commands, blueprint: &TowerBlueprint) -> Entity {
     let mut preview = commands.spawn((
         Tower,
@@ -254,24 +257,86 @@ pub fn tint_placing_tower(
     }
 }
 
-/// On left-click, commit the placing tower to the grid, and write a
-/// `TowerPlaced` record with its new `TowerId`.
+/// What turns the preview of a blueprint into a placed tower on its cell.
+/// A placement (`confirm_tower_placement`) and a load
+/// (`crate::save::restore`) share it, as an entity command on the
+/// preview. It blocks the nav cell of a `BlocksNav` tower, makes the tower
+/// `Active` and visible on its cell (a load's preview never followed the
+/// cursor), despawns its range ring, and inserts its `GridCell`, `TowerId`
+/// and `TowerCost`. It spends nothing, counts nothing in `RunStats`,
+/// writes no record and triggers no `GridChanged`: a placement does those
+/// around it, and a load doesn't.
+pub struct PlaceTower {
+    id: TowerId,
+    /// The `TowerCost` it starts with: the blueprint's cost for a placement,
+    /// the saved one for a load.
+    cost: u32,
+    color: Color,
+    shape: Shape,
+}
+
+impl PlaceTower {
+    /// Places a tower of `blueprint` with the `TowerId` `id`, on its cell,
+    /// with the `TowerCost` `cost`.
+    pub fn new(blueprint: &TowerBlueprint, id: TowerId, cost: u32) -> Self {
+        Self {
+            id,
+            cost,
+            color: blueprint.color,
+            shape: blueprint.shape,
+        }
+    }
+}
+
+impl EntityCommand for PlaceTower {
+    type Out = ();
+
+    fn apply(self, mut tower: EntityWorldMut) {
+        let cell = self.id.cell.as_uvec2().extend(0);
+        let position = grid_to_world_cfg(cell, tower.resource::<GridConfig>());
+        let blocks_nav = tower.contains::<BlocksNav>();
+        let children: Vec<Entity> = tower
+            .get::<Children>()
+            .map(|children| children.iter().collect())
+            .unwrap_or_default();
+        tower.world_scope(|world| {
+            if blocks_nav && let Ok(mut grid) = world.query::<&mut OrdinalGrid>().single_mut(world)
+            {
+                grid.set_nav(cell, Nav::Impassable);
+                grid.build();
+            }
+            for child in children {
+                if world.get::<RangeRing>(child).is_some() {
+                    world.despawn(child);
+                }
+            }
+        });
+        tower.remove::<PlacementValid>().insert((
+            TowerState::Active,
+            GridCell {
+                coord: self.id.cell,
+            },
+            self.id,
+            TowerCost(self.cost),
+            // A new Sprite has no image: insert the shape again with it.
+            Sprite::from_color(self.color, Vec2::splat(TILE_SIZE - 2.0)),
+            self.shape,
+            Transform::from_translation(position.extend(0.5)).with_scale(Vec3::ZERO),
+            Visibility::Inherited,
+            SpawnAnimation {
+                timer: Timer::from_seconds(0.2, TimerMode::Once),
+            },
+            DespawnOnExit(GameState::Playing),
+        ));
+    }
+}
+
+/// On left-click, commit the selected preview to the grid ([`PlaceTower`]),
+/// spend its cost, and write a `TowerPlaced` record with its new `TowerId`.
 pub fn confirm_tower_placement(
     mut commands: Commands,
     mouse: Res<ButtonInput<MouseButton>>,
-    mut placing: Query<
-        (
-            Entity,
-            &Transform,
-            &PlacementValid,
-            Option<&BlocksNav>,
-            &Children,
-            &mut TowerState,
-        ),
-        With<Tower>,
-    >,
-    range_rings: Query<Entity, With<RangeRing>>,
-    mut grid_query: Query<&mut OrdinalGrid>,
+    placing: Query<(&Transform, &PlacementValid, &TowerState), With<Tower>>,
     mut pile_scrap: ResMut<PileScrap>,
     spending: Spending,
     mut selected: ResMut<SelectedTower>,
@@ -285,9 +350,10 @@ pub fn confirm_tower_placement(
         return;
     }
 
-    let Ok((entity, transform, valid, blocks_nav, children, mut tower_state)) =
-        placing.single_mut()
-    else {
+    let Some(entity) = selected.entity else {
+        return;
+    };
+    let Ok((transform, valid, tower_state)) = placing.get(entity) else {
         return;
     };
 
@@ -315,16 +381,6 @@ pub fn confirm_tower_placement(
         return;
     };
 
-    let cell_uvec = UVec3::new(grid_pos.x as u32, grid_pos.y as u32, 0);
-
-    // Update nav grid.
-    if blocks_nav.is_some()
-        && let Ok(mut grid) = grid_query.single_mut()
-    {
-        grid.set_nav(cell_uvec, Nav::Impassable);
-        grid.build();
-    }
-
     // Deduct cost.
     pile_scrap.amount -= blueprint.cost;
 
@@ -333,16 +389,6 @@ pub fn confirm_tower_placement(
         stats.scrap_spent += blueprint.cost;
     }
 
-    // Transition from Placing to Active.
-    let snap_pos = grid_to_world_cfg(cell_uvec, &config);
-    *tower_state = TowerState::Active;
-    commands.entity(entity).remove::<PlacementValid>();
-    // Despawn range ring children.
-    for child in children.iter() {
-        if range_rings.contains(child) {
-            commands.entity(child).despawn();
-        }
-    }
     let id = TowerId {
         kind: blueprint.name,
         serial: serials.next(blueprint.name),
@@ -352,19 +398,9 @@ pub fn confirm_tower_placement(
         tower: id,
         cost: blueprint.cost,
     });
-    commands.entity(entity).insert((
-        GridCell { coord: grid_pos },
-        id,
-        TowerCost(blueprint.cost),
-        // A new Sprite has no image: insert the shape again with it.
-        Sprite::from_color(blueprint.color, Vec2::splat(TILE_SIZE - 2.0)),
-        blueprint.shape,
-        Transform::from_translation(snap_pos.extend(0.5)).with_scale(Vec3::ZERO),
-        SpawnAnimation {
-            timer: Timer::from_seconds(0.2, TimerMode::Once),
-        },
-        DespawnOnExit(GameState::Playing),
-    ));
+    commands
+        .entity(entity)
+        .queue(PlaceTower::new(blueprint, id, blueprint.cost));
 
     debug!("tower placed at ({}, {})", grid_pos.x, grid_pos.y);
     commands.trigger(GridChanged);
@@ -373,9 +409,10 @@ pub fn confirm_tower_placement(
     selected.entity = Some(spawn_preview(&mut commands, blueprint));
 }
 
-/// Restart `TowerId` serials from 1 when a run starts.
-pub fn reset_tower_serials(mut serials: ResMut<TowerSerials>) {
-    *serials = TowerSerials::default();
+/// Restart `TowerId` serials from 1 when a run starts, or from the saved
+/// serials when it is a load.
+pub fn reset_tower_serials(mut serials: ResMut<TowerSerials>, load: Option<Res<PendingLoad>>) {
+    *serials = load.map_or_else(TowerSerials::default, |load| load.serials.clone());
 }
 
 // ---------------------------------------------------------------------------

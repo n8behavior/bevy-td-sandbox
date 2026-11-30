@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -6,25 +6,33 @@ use bevy::asset::LoadState;
 use bevy::asset::io::embedded::EmbeddedAssetRegistry;
 use bevy::camera::{CameraProjection, ComputedCameraValues, RenderTargetInfo};
 use bevy::ecs::system::RunSystemOnce;
+use bevy::input::ButtonState;
+use bevy::input::keyboard::{Key, KeyboardInput, NativeKey};
+use bevy::input::mouse::MouseButtonInput;
 use bevy::input::mouse::MouseWheel;
 use bevy::prelude::*;
+use bevy::reflect::enums::DynamicEnum;
+use bevy::reflect::serde::{
+    ReflectSerializerProcessor, TypedReflectDeserializer, TypedReflectSerializer,
+};
+use bevy::reflect::{PartialReflect, ReflectMut, TypeInfo, TypeRegistry, Typed};
 use bevy::render::RenderPlugin;
 use bevy::render::settings::{RenderCreation, WgpuSettings};
 use bevy::time::TimeUpdateStrategy;
 use bevy::ui::{ComputedNode, UiGlobalTransform};
-use bevy::window::{ExitCondition, WindowResolution};
+use bevy::window::{ExitCondition, PrimaryWindow, WindowResolution};
 use bevy_northstar::prelude::*;
 use bevy_td_sandbox::audio::{GameAudioPlugin, GameSound, PlaySound};
 use bevy_td_sandbox::camera::CameraPlugin;
 use bevy_td_sandbox::camera::components::{CameraController, ScreenShake};
 use bevy_td_sandbox::camera::systems::{apply_screen_shake, camera_reset};
 use bevy_td_sandbox::common::constants::{
-    ENDLESS_STARTING_SCRAP, PAPER_COLOR, PILE_COLLECTOR_RANGE, PILE_COLOR, PILE_MAX_RADIUS,
-    PILE_PREVIEW_COLOR, PUDDLE_SLOW_FACTOR, RADIOACTIVE_DPS, RUBBLE_TOWER_COLOR, STARTING_SCRAP,
-    TILE_SIZE,
+    ENDLESS_STARTING_SCRAP, GridConfig, PAPER_COLOR, PILE_COLLECTOR_RANGE, PILE_COLOR,
+    PILE_MAX_RADIUS, PILE_PREVIEW_COLOR, PUDDLE_SLOW_FACTOR, RADIOACTIVE_DPS, RUBBLE_TOWER_COLOR,
+    STARTING_SCRAP, TILE_SIZE,
 };
 use bevy_td_sandbox::common::shapes::Shape;
-use bevy_td_sandbox::diagnostics::EnemyCounts;
+use bevy_td_sandbox::diagnostics::{EnemyCounts, WaveDiagnostics};
 use bevy_td_sandbox::economy::components::ScrapDrop;
 use bevy_td_sandbox::economy::systems::{on_enemy_died_spawn_drop, scrap_drop_lifetime};
 use bevy_td_sandbox::endless::resources::EndlessSpawner;
@@ -32,6 +40,7 @@ use bevy_td_sandbox::endless::systems::endless_check_game_over;
 use bevy_td_sandbox::endless::systems::endless_spawn_enemies;
 use bevy_td_sandbox::enemy::EnemyPlugin;
 use bevy_td_sandbox::enemy::components::*;
+use bevy_td_sandbox::enemy::events::EnemySpawned;
 use bevy_td_sandbox::enemy::raider::components::RaiderTarget;
 use bevy_td_sandbox::enemy::raider::systems::{hunt_towers, retarget_on_grid_change, side_cells};
 use bevy_td_sandbox::enemy::systems::{
@@ -58,14 +67,20 @@ use bevy_td_sandbox::records::{
     Collector, DamageDealt, DamageSource, EnemyKilled, ScrapCollected, ScrapStolen, TowerDamaged,
     TowerPlaced, TowerSold,
 };
+use bevy_td_sandbox::save::Autosave;
+use bevy_td_sandbox::save::restore::PendingLoad;
+use bevy_td_sandbox::save::run::{
+    SaveNames, SavedCell, SavedEnemyTypeRecord, SavedGrid, SavedPile, SavedRun, SavedStats,
+    SavedTerrain, SavedTerrainDamage, SavedTower, SavedTowerId, SavedTowerRecord, SavedWaveRecord,
+};
 use bevy_td_sandbox::shader::{CircleMaterial, CircleMesh};
 use bevy_td_sandbox::states::{GameMode, GameState, PlayPhase};
-use bevy_td_sandbox::stats::enemies::EnemyTypeRecords;
+use bevy_td_sandbox::stats::enemies::{EnemyTypeRecord, EnemyTypeRecords};
 use bevy_td_sandbox::stats::report::{ENEMY_COLUMNS, TOWER_COLUMNS, tower_rows};
 use bevy_td_sandbox::stats::resources::RunStats;
 use bevy_td_sandbox::stats::summary::{WaveSummaryPanel, spawn_wave_summary, summary_lines};
 use bevy_td_sandbox::stats::systems::on_enemy_escaped_stats;
-use bevy_td_sandbox::stats::towers::{TowerRecord, TowerRecords, TowerStatus};
+use bevy_td_sandbox::stats::towers::{Matchup, TowerRecord, TowerRecords, TowerStatus};
 use bevy_td_sandbox::stats::waves::{ScrapFlow, TowerCounts, WaveRecord, WaveRecords};
 use bevy_td_sandbox::terrain::components::{Terrain, TerrainMap};
 use bevy_td_sandbox::terrain::systems::{apply_puddle_slow, apply_radioactive_damage};
@@ -78,12 +93,12 @@ use bevy_td_sandbox::tower::chain_lightning::systems::chain_lightning_fire;
 use bevy_td_sandbox::tower::components::*;
 use bevy_td_sandbox::tower::events::TowerWantsToFire;
 use bevy_td_sandbox::tower::explosive::ExplosivePlugin;
-use bevy_td_sandbox::tower::mortar::components::ReloadKind;
+use bevy_td_sandbox::tower::mortar::components::{ReloadKind, ReloadSecs};
 use bevy_td_sandbox::tower::mortar::{MortarPlugin, MortarStats};
 use bevy_td_sandbox::tower::placement::{
-    SELL_TEXT_COLOR, SelectedTower, SellText, animate_sell_text, confirm_tower_placement,
-    handle_tower_selection, reset_tower_serials, sell_tower, sell_towers_under_pile,
-    spawn_float_text, spawn_preview, update_placing_tower,
+    SELL_TEXT_COLOR, SelectedTower, SellText, TowerSales, animate_sell_text,
+    confirm_tower_placement, handle_tower_selection, reset_tower_serials, sell_tower,
+    sell_towers_under_pile, spawn_float_text, spawn_preview, update_placing_tower,
 };
 use bevy_td_sandbox::tower::scrap_gun::ScrapGunStats;
 use bevy_td_sandbox::tower::scrap_magnet::ScrapMagnetStats;
@@ -99,7 +114,7 @@ use bevy_td_sandbox::tower::upgrade::{
 };
 use bevy_td_sandbox::tuning::{Tuned, TuningData, TuningFile, parse};
 use bevy_td_sandbox::ui::game_over::{
-    ReportBody, ReportHint, ReportScreen, ReportTable, ReportView,
+    LoadOption, ReportBody, ReportHint, ReportScreen, ReportTable, ReportView,
 };
 use bevy_td_sandbox::ui::hud::*;
 use bevy_td_sandbox::ui::tower_menu::{
@@ -111,6 +126,7 @@ use bevy_td_sandbox::wave::resources::{WaveConfig, WaveManager};
 use bevy_td_sandbox::wave::systems::{
     check_wave_complete, generate_waves, on_wave_complete, spawn_enemies,
 };
+use serde::de::DeserializeSeed;
 
 // ---------------------------------------------------------------------------
 // update_pile_state
@@ -6234,6 +6250,15 @@ fn a_rubble_magnet_records_no_slow_time() {
 /// The game in a 1280x720 window, with no window system, renderer or log,
 /// in Classic `Playing`, Building. The UI lays itself out as in the game.
 fn game_at_1280x720() -> App {
+    let mut app = game_in_menu(Autosave::default());
+    set_game_state(&mut app, GameState::Playing);
+    app
+}
+
+/// The game of [`game_at_1280x720`] in its main menu, after its first
+/// frame, with `autosave` as bevy_settings loaded it at the start. Real
+/// time runs, so a test that waits on game time uses `update_until`.
+fn game_in_menu(autosave: Autosave) -> App {
     let mut app = App::new();
     app.add_plugins(
         DefaultPlugins
@@ -6262,10 +6287,10 @@ fn game_at_1280x720() -> App {
             }),
     );
     bevy_td_sandbox::add_game_plugins(&mut app);
+    app.insert_resource(autosave);
     app.finish();
     app.cleanup();
     app.update();
-    set_game_state(&mut app, GameState::Playing);
     app
 }
 
@@ -7032,4 +7057,1347 @@ fn regression_159_a_run_starts_without_the_last_runs_shake() {
     assert_eq!(shake.timer, Timer::default(), "its timer stays");
     let (camera, rest) = camera_and_rest(&mut app);
     assert_eq!(camera, rest, "the camera is off its rest position");
+}
+
+// ---------------------------------------------------------------------------
+// Autosave and Load (#71)
+// ---------------------------------------------------------------------------
+
+/// What bevy_settings 0.20.1 writes for a `None`: an empty table, as its private
+/// `SettingsSerializerProcessor` does, since TOML has no `None`.
+struct NoneAsEmptyTable;
+
+impl ReflectSerializerProcessor for NoneAsEmptyTable {
+    fn try_serialize<S: serde::Serializer>(
+        &self,
+        value: &dyn PartialReflect,
+        _registry: &TypeRegistry,
+        serializer: S,
+    ) -> Result<Result<S::Ok, S>, S::Error> {
+        let is_none = value
+            .get_represented_type_info()
+            .is_some_and(is_option_type)
+            && value
+                .reflect_ref()
+                .as_enum()
+                .is_ok_and(|value| value.variant_name() == "None");
+        if is_none {
+            let map = serializer.serialize_map(Some(0))?;
+            return Ok(Ok(serde::ser::SerializeMap::end(map)?));
+        }
+        Ok(Err(serializer))
+    }
+}
+
+fn is_option_type(info: &TypeInfo) -> bool {
+    let path = info.type_path_table();
+    path.module_path() == Some("core::option") && path.ident() == Some("Option")
+}
+
+/// The type registry of an app that registers `Autosave`, as the game's
+/// `AutosaveStorePlugin` does.
+fn autosave_types() -> AppTypeRegistry {
+    let types = AppTypeRegistry::default();
+    types.write().register::<Autosave>();
+    types
+}
+
+/// The text of the `autosave.toml` that bevy_settings writes for
+/// `autosave`, by its path (`resources_to_toml`, then
+/// `SettingsStore::save`): the reflect serializer into a `toml::Value`,
+/// which it unwraps, in the table of the group `autosave`.
+fn autosave_file(autosave: &Autosave) -> String {
+    let types = autosave_types();
+    let types = types.read();
+    let serializer = TypedReflectSerializer::with_processor(
+        autosave.as_partial_reflect(),
+        &types,
+        &NoneAsEmptyTable,
+    );
+    let value = toml::Value::try_from(serializer).expect("TOML holds the autosave");
+    let mut file = toml::Table::new();
+    file.insert("autosave".to_string(), value);
+    file.to_string()
+}
+
+/// The `Autosave` that bevy_settings loads from the text `file`, by its
+/// path in 0.20.1 (`decode_toml_file`, then `load_properties`): the default, with
+/// each field of the group that deserializes applied. A file that is not
+/// TOML loads as the default, and an empty table as a `None`.
+fn autosave_from_file(file: &str) -> Autosave {
+    let mut autosave = Autosave::default();
+    let Ok(toml::Value::Table(file)) = toml::from_str::<toml::Value>(file) else {
+        return autosave;
+    };
+    let Some(group) = file.get("autosave").and_then(toml::Value::as_table) else {
+        return autosave;
+    };
+    let types = autosave_types();
+    let types = types.read();
+    let TypeInfo::Struct(info) = Autosave::type_info() else {
+        unreachable!("Autosave is a struct");
+    };
+    let ReflectMut::Struct(fields) = autosave.reflect_mut() else {
+        unreachable!("Autosave is a struct");
+    };
+    for (index, name) in info.field_names().iter().enumerate() {
+        let Some(value) = group.get(*name) else {
+            continue;
+        };
+        let field_type = types
+            .get(info.field_at(index).unwrap().type_id())
+            .expect("the field's type is registered");
+        let field = fields.field_at_mut(index).unwrap();
+        if is_option_type(field_type.type_info())
+            && value.as_table().is_some_and(toml::Table::is_empty)
+        {
+            let mut none = DynamicEnum::new_with_index(0, "None", ());
+            none.set_represented_type(Some(field_type.type_info()));
+            field.apply(none.as_partial_reflect());
+        } else if let Ok(value) =
+            TypedReflectDeserializer::new(field_type, &types).deserialize(value.clone())
+        {
+            field.apply(&*value);
+        }
+    }
+    autosave
+}
+
+/// A tower record with every count set, from `seed`.
+fn saved_tower_record(kind: &str, serial: u32, seed: u32, status: TowerStatus) -> SavedTowerRecord {
+    SavedTowerRecord {
+        id: SavedTowerId {
+            kind: kind.to_string(),
+            serial,
+            cell: SavedCell {
+                x: seed as i32,
+                y: 3,
+            },
+        },
+        status,
+        invested: 100 + seed,
+        repairs_spent: 15 + seed,
+        returned: 40 + seed,
+        refund: if status == TowerStatus::Sold { 60 } else { 0 },
+        paid_off_wave: seed % 4,
+        kill_points: 2.75 + seed as f32,
+        damage_dealt: 812.5 + seed as f32,
+        damage_taken: 33.25,
+        matchups: [
+            (
+                "Shambler".to_string(),
+                Matchup {
+                    damage_dealt: 512.5,
+                    kill_points: 2.75,
+                    damage_taken: 0.0,
+                },
+            ),
+            (
+                "Brute".to_string(),
+                Matchup {
+                    damage_dealt: 300.0 + seed as f32,
+                    kill_points: seed as f32,
+                    damage_taken: 33.25,
+                },
+            ),
+        ]
+        .into_iter()
+        .collect(),
+        slow_secs: 4.5,
+        rubbled: u32::from(status == TowerStatus::Rubble) + 1,
+        repairs: 1,
+        rubble_secs: 12.5,
+        rubble_open: status == TowerStatus::Rubble,
+        rubble_since: if status == TowerStatus::Rubble {
+            480.25
+        } else {
+            0.0
+        },
+        order: seed,
+    }
+}
+
+/// An autosave with each kind of value a run holds: terrain of each kind,
+/// towers of several types on each track, a damaged one and rubble, kills,
+/// records of towers sold and not, and wave records.
+fn full_autosave() -> Autosave {
+    let tiers = |tiers: &[(&str, u8)]| -> BTreeMap<String, u8> {
+        tiers
+            .iter()
+            .map(|&(label, tier)| (label.to_string(), tier))
+            .collect()
+    };
+    let tower = |blueprint: &str, serial, x, tiers, hp, targeting, rubble| SavedTower {
+        id: SavedTowerId {
+            kind: String::from(blueprint),
+            serial,
+            cell: SavedCell { x, y: 5 },
+        },
+        rubble,
+        hp,
+        targeting,
+        cost: 175 + serial,
+        tiers,
+    };
+    let counts = |spawned, killed| EnemyCounts {
+        spawned,
+        killed,
+        reached_pile: 1,
+        escaped: spawned - killed,
+        alive: 0,
+        path_failures: 2,
+        failed_enemies: 1,
+    };
+    let wave = |wave: u32| SavedWaveRecord {
+        wave,
+        duration_secs: 61.5 + wave as f32,
+        enemies: [
+            ("Shambler".to_string(), counts(9, 8)),
+            ("Runner".to_string(), counts(4, 4)),
+        ]
+        .into_iter()
+        .collect(),
+        scrap: ScrapFlow {
+            picked_up: 120,
+            spent: 75,
+            refunds: 30,
+            stolen: 10,
+            expired: 5,
+        },
+        pile_start: 250,
+        pile_end: 300,
+        towers: TowerCounts {
+            placed: 2,
+            upgraded: 1,
+            lost: 1,
+            repaired: 1,
+            sold: 0,
+        },
+        tower_deltas: vec![saved_tower_record("ScrapGun", 1, wave, TowerStatus::Active)],
+    };
+    Autosave::of(SavedRun {
+        wave: 4,
+        grid: SavedGrid {
+            width: 64,
+            height: 32,
+        },
+        terrain: vec![
+            SavedTerrain {
+                cell: SavedCell { x: 2, y: 9 },
+                terrain: Terrain::Rubble,
+            },
+            SavedTerrain {
+                cell: SavedCell { x: 7, y: 20 },
+                terrain: Terrain::Puddle,
+            },
+            SavedTerrain {
+                cell: SavedCell { x: 50, y: 4 },
+                terrain: Terrain::Radioactive,
+            },
+        ],
+        pile: SavedPile {
+            scrap: 340,
+            growth: 1_200,
+            radius: 1,
+        },
+        stats: SavedStats {
+            survival_secs: 512.75,
+            kills: [("Shambler".to_string(), 31), ("Boss".to_string(), 1)]
+                .into_iter()
+                .collect(),
+            scrap_collected: 900,
+            scrap_spent: 760,
+            scrap_refunded: 60,
+            scrap_stolen: 25,
+            scrap_expired: 15,
+            towers_placed: 7,
+            upgrades: 6,
+            repairs: 2,
+            towers_sold: 1,
+            tower_records: vec![
+                saved_tower_record("Chain Lightning", 1, 1, TowerStatus::Active),
+                saved_tower_record("Mortar", 1, 2, TowerStatus::Rubble),
+                saved_tower_record("ScrapGun", 2, 3, TowerStatus::Sold),
+            ],
+            wave_records: (1..=4).map(wave).collect(),
+            enemy_records: [
+                (
+                    "Shambler".to_string(),
+                    SavedEnemyTypeRecord {
+                        spawned: 36,
+                        leaked: 4,
+                        scrap_lost: 25,
+                        alive_secs: 912.5,
+                        lifetimes: 35,
+                        damage_by_tower: [
+                            ("ScrapGun".to_string(), 640.5),
+                            ("Chain Lightning".to_string(), 220.0),
+                        ]
+                        .into_iter()
+                        .collect(),
+                        damage_by_terrain: vec![SavedTerrainDamage {
+                            terrain: Terrain::Radioactive,
+                            damage: 48.25,
+                        }],
+                    },
+                ),
+                (
+                    "Boss".to_string(),
+                    SavedEnemyTypeRecord {
+                        spawned: 1,
+                        lifetimes: 1,
+                        alive_secs: 61.0,
+                        ..default()
+                    },
+                ),
+            ]
+            .into_iter()
+            .collect(),
+            serials: [
+                ("Chain Lightning".to_string(), 1),
+                ("Magnet".to_string(), 1),
+                ("Mortar".to_string(), 1),
+                ("ScrapGun".to_string(), 2),
+                ("TarPit".to_string(), 1),
+            ]
+            .into_iter()
+            .collect(),
+        },
+        towers: vec![
+            tower(
+                "Chain Lightning",
+                1,
+                10,
+                tiers(&[("Tier", 2), ("Pickup", 3)]),
+                0.5,
+                TargetingMode::HighestHp,
+                false,
+            ),
+            tower(
+                "Mortar",
+                1,
+                12,
+                tiers(&[("Tier", 1), ("Pickup", 0), ("Reload", 2)]),
+                0.0,
+                TargetingMode::FurthestAlongPath,
+                true,
+            ),
+            tower(
+                "TarPit",
+                1,
+                14,
+                tiers(&[("Tier", 1), ("Pickup", 1)]),
+                1.0,
+                TargetingMode::default(),
+                false,
+            ),
+            tower(
+                "Magnet",
+                1,
+                16,
+                tiers(&[("Tier", 2)]),
+                0.25,
+                TargetingMode::default(),
+                false,
+            ),
+        ],
+    })
+}
+
+/// bevy_settings writes a full autosave to TOML and reads it back whole,
+/// by its own path: no value is lost on the way, and TOML holds each one
+/// (bevy_settings unwraps the conversion).
+#[test]
+fn a_full_autosave_round_trips_through_the_toml_of_bevy_settings() {
+    let autosave = full_autosave();
+    let file = autosave_file(&autosave);
+
+    assert_eq!(autosave_from_file(&file), autosave, "the file:\n{file}");
+}
+
+/// A cleared autosave is an empty table for its run, as bevy_settings
+/// writes a `None`, and it reads back with no run.
+#[test]
+fn a_cleared_autosave_round_trips_with_no_run() {
+    let file = autosave_file(&Autosave::cleared());
+    let table: toml::Table = toml::from_str(&file).unwrap();
+    let run = table["autosave"].get("run").and_then(toml::Value::as_table);
+    assert!(run.is_some_and(toml::Table::is_empty), "the file:\n{file}");
+
+    assert_eq!(autosave_from_file(&file), Autosave::cleared());
+}
+
+/// The primary window of a [`game_in_menu`].
+fn primary_window(app: &mut App) -> Entity {
+    let world = app.world_mut();
+    world
+        .query_filtered::<Entity, With<PrimaryWindow>>()
+        .single(world)
+        .expect("the game has a window")
+}
+
+/// Presses `key` for one frame and releases it in the next, as the window
+/// system reports a key press.
+fn type_key(app: &mut App, key: KeyCode) {
+    let window = primary_window(app);
+    for state in [ButtonState::Pressed, ButtonState::Released] {
+        app.world_mut().write_message(KeyboardInput {
+            key_code: key,
+            logical_key: Key::Unidentified(NativeKey::Unidentified),
+            state,
+            text: None,
+            repeat: false,
+            window,
+        });
+        app.update();
+    }
+}
+
+/// Clicks `button` for one frame and releases it in the next.
+fn click(app: &mut App, button: MouseButton) {
+    let window = primary_window(app);
+    for state in [ButtonState::Pressed, ButtonState::Released] {
+        app.world_mut().write_message(MouseButtonInput {
+            button,
+            state,
+            window,
+        });
+        app.update();
+    }
+}
+
+/// Moves the cursor over `cell`, with the camera at rest, and runs a frame,
+/// in which the placement preview follows it.
+fn point_at_cell(app: &mut App, cell: IVec2) {
+    let config = app.world().resource::<GridConfig>();
+    let world = grid_to_world_cfg(cell.as_uvec2().extend(0), config) * config.pixel_scale as f32;
+    let window = primary_window(app);
+    let mut window = app.world_mut().get_mut::<Window>(window).unwrap();
+    let size = Vec2::new(window.width(), window.height());
+    // The viewport's y axis points down, the world's up.
+    window.set_cursor_position(Some(Vec2::new(
+        size.x / 2.0 + world.x,
+        size.y / 2.0 - world.y,
+    )));
+    app.update();
+}
+
+/// The placed tower on `cell`.
+fn tower_on(app: &mut App, cell: IVec2) -> Option<Entity> {
+    let world = app.world_mut();
+    world
+        .query::<(Entity, &TowerId)>()
+        .iter(world)
+        .find(|(_, id)| id.cell == cell)
+        .map(|(tower, _)| tower)
+}
+
+/// Places a tower of the blueprint `name` on `cell` as the player does:
+/// its key, the cursor over the cell, and a left click.
+fn place_in_game(app: &mut App, name: &str, cell: IVec2) -> Entity {
+    let key = app
+        .world()
+        .resource::<TowerRegistry>()
+        .blueprints
+        .iter()
+        .find(|blueprint| blueprint.name == name)
+        .unwrap_or_else(|| panic!("no blueprint {name}"))
+        .key;
+    type_key(app, key);
+    point_at_cell(app, cell);
+    click(app, MouseButton::Left);
+    tower_on(app, cell).unwrap_or_else(|| panic!("no {name} placed on {cell}"))
+}
+
+/// Cells for towers, free of terrain and of the pile, two apart so that
+/// they block no path: a row of them on each side of the pile.
+fn free_cells(app: &App, count: usize) -> Vec<IVec2> {
+    let config = app.world().resource::<GridConfig>();
+    let center = config.center().truncate().as_ivec2();
+    let terrain = &app.world().resource::<TerrainMap>().cells;
+    [-6, 6]
+        .into_iter()
+        .flat_map(|dy| {
+            (-12..=12)
+                .step_by(2)
+                .map(move |dx| center + IVec2::new(dx, dy))
+        })
+        .filter(|cell| !terrain.contains_key(cell))
+        .take(count)
+        .collect()
+}
+
+/// A click places a tower in the whole game, through the camera.
+#[test]
+fn a_click_places_a_tower_in_the_game() {
+    let mut app = game_at_1280x720();
+    let cell = free_cells(&app, 1)[0];
+
+    let tower = place_in_game(&mut app, "ScrapGun", cell);
+
+    assert_eq!(component::<TowerState>(&app, tower), &TowerState::Active);
+    assert_eq!(component::<TowerId>(&app, tower).serial, 1);
+}
+
+/// The autosave of the app.
+fn autosave(app: &App) -> &Autosave {
+    app.world().resource::<Autosave>()
+}
+
+/// The run that the autosave of the app holds.
+fn saved_run(app: &App) -> &SavedRun {
+    autosave(app)
+        .run
+        .as_ref()
+        .expect("the autosave holds a run")
+}
+
+fn phase(app: &App) -> PlayPhase {
+    app.world().resource::<State<PlayPhase>>().get().clone()
+}
+
+/// Plays the next Classic wave with no enemy, as
+/// `a_classic_wave_writes_its_record_and_the_next_building_phase_shows_it`
+/// does: `during` runs in it, then the wave ends.
+fn play_empty_wave(app: &mut App, during: impl FnOnce(&mut App)) {
+    app.world_mut()
+        .resource_mut::<NextState<PlayPhase>>()
+        .set(PlayPhase::Defending);
+    app.update();
+    app.world_mut()
+        .resource_mut::<WaveManager>()
+        .spawn_queue
+        .clear();
+    during(app);
+    update_until(app, |world| {
+        *world.resource::<State<GameState>>().get() != GameState::Playing
+            || *world.resource::<State<PlayPhase>>().get() == PlayPhase::Building
+    });
+}
+
+/// Starts a Classic run from the main menu, with Space.
+fn start_classic(app: &mut App) {
+    type_key(app, KeyCode::Space);
+    assert_eq!(game_state(app), GameState::Playing);
+}
+
+/// Entering Building in a Classic run writes the run to the autosave: as
+/// the run starts, and after each wave, with the record of the wave just
+/// played.
+#[test]
+fn entering_building_in_a_classic_run_writes_the_autosave() {
+    let mut app = game_in_menu(Autosave::cleared());
+    start_classic(&mut app);
+
+    let run = saved_run(&app);
+    assert_eq!(autosave(&app).version, bevy_td_sandbox::save::SAVE_VERSION);
+    assert_eq!(run.wave, 0);
+    assert_eq!(run.pile.scrap, STARTING_SCRAP);
+    let config = app.world().resource::<GridConfig>();
+    assert_eq!(
+        (run.grid.width, run.grid.height),
+        (config.width, config.height)
+    );
+    assert_eq!(
+        run.terrain_map().cells,
+        app.world().resource::<TerrainMap>().cells
+    );
+    assert!(run.stats.wave_records.is_empty());
+
+    play_empty_wave(&mut app, |_| {});
+
+    let run = saved_run(&app);
+    assert_eq!(run.wave, 1, "the wave after the one played");
+    assert_eq!(run.stats.wave_records.len(), 1, "the wave just played");
+    assert_eq!(run.stats.wave_records[0].wave, 1);
+}
+
+/// A new Classic run replaces the autosave at its first Building phase.
+#[test]
+fn a_new_classic_run_replaces_the_autosave() {
+    let old = full_autosave();
+    let mut app = game_in_menu(old.clone());
+    assert_eq!(autosave(&app), &old, "a valid autosave stays");
+
+    start_classic(&mut app);
+
+    let run = saved_run(&app);
+    assert_eq!(run.wave, 0);
+    assert!(run.towers.is_empty());
+    assert_eq!(run.pile.scrap, STARTING_SCRAP);
+}
+
+/// Losing a Classic run clears the autosave.
+#[test]
+fn losing_a_classic_run_clears_the_autosave() {
+    let mut app = game_in_menu(Autosave::cleared());
+    start_classic(&mut app);
+    assert!(autosave(&app).run.is_some());
+
+    play_empty_wave(&mut app, |app| {
+        app.world_mut().resource_mut::<PileScrap>().amount = 0;
+    });
+
+    assert_eq!(game_state(&app), GameState::GameOver);
+    assert_eq!(autosave(&app), &Autosave::cleared());
+}
+
+/// Winning a Classic run, by beating its last wave, clears the autosave.
+#[test]
+fn winning_a_classic_run_clears_the_autosave() {
+    let mut app = game_in_menu(Autosave::cleared());
+    start_classic(&mut app);
+    let last = app.world().resource::<WaveManager>().waves.len() as u32 - 1;
+    app.world_mut().resource_mut::<WaveManager>().current_wave = last;
+
+    play_empty_wave(&mut app, |_| {});
+
+    assert_eq!(game_state(&app), GameState::GameOver);
+    assert!(
+        app.world().resource::<WaveManager>().all_waves_cleared(),
+        "won"
+    );
+    assert_eq!(autosave(&app), &Autosave::cleared());
+}
+
+/// An Endless run passes through Building as it starts, and writes no
+/// autosave there. It ends without clearing the Classic run's autosave.
+#[test]
+fn an_endless_run_never_writes_or_clears_the_autosave() {
+    let old = full_autosave();
+    let mut app = game_in_menu(old.clone());
+
+    type_key(&mut app, KeyCode::KeyE);
+    app.update();
+    assert_eq!(phase(&app), PlayPhase::Defending);
+    assert_eq!(autosave(&app), &old);
+
+    app.world_mut().resource_mut::<PileScrap>().amount = 0;
+    update_until(&mut app, |world| {
+        *world.resource::<State<GameState>>().get() == GameState::GameOver
+    });
+    assert_eq!(autosave(&app), &old);
+}
+
+/// The main menu's Load line: its text, or `None` while it is hidden.
+fn load_line(app: &mut App) -> Option<String> {
+    let world = app.world_mut();
+    let (text, node) = world
+        .query_filtered::<(&Text, &Node), With<LoadOption>>()
+        .single(world)
+        .expect("the main menu has a Load line");
+    (node.display != Display::None).then(|| text.0.clone())
+}
+
+/// With an autosave, the main menu shows the wave, the pile's scrap and
+/// the towers of its run. Without one, it shows no Load line.
+#[test]
+fn the_main_menu_names_the_autosave_run() {
+    let mut app = game_in_menu(full_autosave());
+    assert_eq!(
+        load_line(&mut app).as_deref(),
+        Some("[L] Load: Wave 5, 340 scrap, 4 towers")
+    );
+
+    let mut app = game_in_menu(Autosave::cleared());
+    assert_eq!(load_line(&mut app), None);
+    type_key(&mut app, KeyCode::KeyL);
+    assert_eq!(game_state(&app), GameState::MainMenu, "L loads nothing");
+}
+
+/// Why `autosave` can't load in the game `app`, or `None` if it can.
+fn load_error(app: &mut App, autosave: &Autosave) -> Option<String> {
+    let autosave = autosave.clone();
+    app.world_mut()
+        .run_system_once(move |names: SaveNames| autosave.check(&names).err())
+        .unwrap()
+}
+
+/// An autosave that can't load, for the reason that `why` names, is
+/// ignored: the game starts with it cleared, the main menu shows no Load
+/// line, and L starts nothing. `why` is `None` for a run that does not
+/// even read, which loads as no run.
+fn assert_ignored_and_cleared(autosave_at_start: Autosave, why: Option<&str>) {
+    let mut app = game_in_menu(autosave_at_start.clone());
+
+    let error = load_error(&mut app, &autosave_at_start);
+    assert_eq!(
+        error
+            .as_deref()
+            .map(|error| why.is_some_and(|why| error.contains(why))),
+        why.map(|_| true),
+        "the reason: {error:?}, not {why:?}"
+    );
+    assert_eq!(autosave(&app), &Autosave::cleared());
+    assert_eq!(load_line(&mut app), None);
+    type_key(&mut app, KeyCode::KeyL);
+    assert_eq!(game_state(&app), GameState::MainMenu);
+}
+
+/// A file that is not TOML, and one whose run does not fit the save,
+/// both load as no run (bevy_settings skips a field it can't read).
+#[test]
+fn a_broken_autosave_file_is_ignored_and_cleared() {
+    let text = "this is not [[ TOML";
+    assert_eq!(autosave_from_file(text), Autosave::default());
+    assert_ignored_and_cleared(autosave_from_file(text), None);
+
+    let mut file = autosave_file(&full_autosave());
+    file = file.replacen("wave = 4", "wave = \"five\"", 1);
+    let broken = autosave_from_file(&file);
+    assert_eq!(broken.run, None, "the run does not deserialize");
+    assert_ignored_and_cleared(broken, None);
+}
+
+#[test]
+fn an_autosave_of_another_version_is_ignored_and_cleared() {
+    let mut other = full_autosave();
+    other.version += 1;
+    assert_ignored_and_cleared(other, Some("version 2"));
+}
+
+/// The run of [`full_autosave`], changed by `change`.
+fn full_autosave_with(change: impl FnOnce(&mut SavedRun)) -> Autosave {
+    let mut autosave = full_autosave();
+    change(autosave.run.as_mut().unwrap());
+    autosave
+}
+
+#[test]
+fn an_autosave_with_an_unknown_blueprint_is_ignored_and_cleared() {
+    assert_ignored_and_cleared(
+        full_autosave_with(|run| run.towers[0].id.kind = "Flamethrower".to_string()),
+        Some("unknown tower `Flamethrower`"),
+    );
+    assert_ignored_and_cleared(
+        full_autosave_with(|run| {
+            run.stats.kills.insert("Dragon".to_string(), 1);
+        }),
+        Some("unknown enemy `Dragon`"),
+    );
+}
+
+#[test]
+fn an_autosave_with_a_cell_outside_its_grid_is_ignored_and_cleared() {
+    assert_ignored_and_cleared(
+        full_autosave_with(|run| run.towers[0].id.cell.x = run.grid.width as i32),
+        Some("cell (64, 5) is outside its 64x32 grid"),
+    );
+    assert_ignored_and_cleared(
+        full_autosave_with(|run| run.terrain[0].cell.y = -1),
+        Some("cell (2, -1) is outside"),
+    );
+}
+
+#[test]
+fn an_autosave_with_a_tier_above_the_maximum_is_ignored_and_cleared() {
+    let max = ReloadKind::MAX_TIER;
+    assert_ignored_and_cleared(
+        full_autosave_with(|run| {
+            run.towers[1]
+                .tiers
+                .insert(ReloadKind::LABEL.to_string(), max + 1);
+        }),
+        Some(&format!(
+            "Mortar #1 (12, 5) is at tier 3 of `Reload`, above its maximum {max}"
+        )),
+    );
+}
+
+/// Each check of a saved run says why it fails, and the run that the
+/// checks start from loads.
+#[test]
+fn each_check_of_a_saved_run_names_why_it_fails() {
+    let mut app = game_in_menu(Autosave::cleared());
+    assert_eq!(load_error(&mut app, &full_autosave()), None);
+
+    let cases: [(fn(&mut SavedRun), &str); 10] = [
+        (|run| run.grid.width = 60, "its grid is 60x32"),
+        (|run| run.wave = 20, "wave 21, past the last"),
+        (|run| run.pile.radius = 4, "its pile has radius 4"),
+        (
+            |run| run.towers[1].id.cell = run.towers[0].id.cell,
+            "two towers",
+        ),
+        (
+            |run| run.towers[2].id.serial = 2,
+            "did not hand out: its last is 1",
+        ),
+        (|run| run.towers[0].hp = 1.5, "has HP 1.5"),
+        (
+            |run| {
+                run.towers[0].tiers.insert("Turbo".to_string(), 1);
+            },
+            "unknown upgrade track `Turbo`",
+        ),
+        (
+            |run| {
+                run.towers[0].tiers.insert(Primary::LABEL.to_string(), 3);
+            },
+            "at tier 3 of `Tier`, above its maximum 2",
+        ),
+        (
+            |run| {
+                run.towers[0].tiers.insert(Pickup::LABEL.to_string(), 4);
+            },
+            "at tier 4 of `Pickup`, above its maximum 3",
+        ),
+        (
+            |run| {
+                let enemies = &mut run.stats.wave_records[0].enemies;
+                enemies.insert("Dragon".to_string(), EnemyCounts::default());
+            },
+            "unknown enemy `Dragon`",
+        ),
+    ];
+    for (change, why) in cases {
+        let error = load_error(&mut app, &full_autosave_with(change));
+        assert!(
+            error.as_deref().is_some_and(|error| error.contains(why)),
+            "{error:?}, not {why:?}"
+        );
+    }
+}
+
+/// Whether no entity has the component `T`.
+fn nothing_with<T: Component>(world: &World) -> bool {
+    world
+        .try_query_filtered::<(), With<T>>()
+        .is_none_or(|mut towers| towers.iter(world).next().is_none())
+}
+
+/// Inspects `tower` and buys an upgrade with each of `keys`: U, M or L.
+fn upgrade_in_game(app: &mut App, tower: Entity, keys: &[KeyCode]) {
+    app.insert_resource(InspectedTower(Some(tower)));
+    for &key in keys {
+        type_key(app, key);
+    }
+}
+
+/// Sets `tower`'s HP to `fraction` of its max, as an enemy's attacks do:
+/// rubble at 0, with a `TowerDamaged` record of the attack.
+fn damage_in_game(app: &mut App, tower: Entity, fraction: f32) {
+    let id = *component::<TowerId>(app, tower);
+    let world = app.world_mut();
+    let mut health = world.get_mut::<TowerHealth>(tower).unwrap();
+    let dealt = health.current - health.max * fraction;
+    health.current = health.max * fraction;
+    let destroyed = fraction == 0.0;
+    if destroyed {
+        *world.get_mut::<TowerState>(tower).unwrap() = TowerState::Rubble;
+    }
+    world.write_message(TowerDamaged {
+        tower: id,
+        attacker: Entity::PLACEHOLDER,
+        attacker_kind: Some("Brute"),
+        raw: dealt,
+        dealt,
+        destroyed,
+    });
+}
+
+/// Records that `tower` killed `count` enemies of `kind` in this wave, as
+/// a wave's spawns and `check_enemy_death` do.
+fn kill_in_game(app: &mut App, tower: Entity, kind: &'static str, count: u32) {
+    let source = DamageSource::Tower(*component::<TowerId>(app, tower));
+    for _ in 0..count {
+        let world = app.world_mut();
+        let enemy = world.spawn(EnemyName(kind)).id();
+        world.trigger(EnemySpawned {
+            entity: enemy,
+            wave: 1,
+        });
+        world.write_message(DamageDealt {
+            source,
+            target: enemy,
+            target_kind: Some(kind),
+            raw: 30.0,
+            dealt: 30.0,
+            overkill: 0.0,
+        });
+        world.write_message(EnemyKilled {
+            enemy,
+            kind: Some(kind),
+            killer: Some(source),
+            shares: vec![(source, 1.0)],
+            loot: 5,
+        });
+        world.resource_mut::<RunStats>().record_kill(kind);
+        // What the spawn's observers queued (its `SpawnedAt`), then the end.
+        world.flush();
+        world.despawn(enemy);
+    }
+}
+
+/// A Classic run at the Building phase of wave 5, played as a player
+/// does: seven tower types at different tiers on each track, the U, M and
+/// L upgrades, targeting modes changed, a tower sold, one damaged, one
+/// turned to rubble, and kills in each wave. Returns the app and the
+/// cells of its towers, the sold one last.
+fn play_a_run_to_wave_5() -> (App, Vec<IVec2>) {
+    use KeyCode::{KeyL, KeyM, KeyU};
+    let mut app = game_at_1280x720();
+    app.world_mut().resource_mut::<PileScrap>().amount = 5_000;
+    let cells = free_cells(&app, 8);
+    let place = |app: &mut App, name, at: usize| place_in_game(app, name, cells[at]);
+    let gun = place(&mut app, "ScrapGun", 0);
+    let chain = place(&mut app, "Chain Lightning", 1);
+    let mortar = place(&mut app, "Mortar", 2);
+    let tar_pit = place(&mut app, "TarPit", 3);
+    let magnet = place(&mut app, "Magnet", 4);
+    let explosive = place(&mut app, "Explosive", 5);
+    let railgun = place(&mut app, "Railgun", 6);
+    upgrade_in_game(&mut app, gun, &[KeyU, KeyU, KeyM]);
+    upgrade_in_game(&mut app, chain, &[KeyU, KeyM, KeyM, KeyM]);
+    upgrade_in_game(&mut app, mortar, &[KeyU, KeyL, KeyL, KeyM]);
+    upgrade_in_game(&mut app, tar_pit, &[KeyU, KeyM]);
+    upgrade_in_game(&mut app, magnet, &[KeyU, KeyU]);
+    upgrade_in_game(&mut app, explosive, &[KeyU]);
+    for (tower, mode) in [
+        (gun, TargetingMode::Closest),
+        (chain, TargetingMode::HighestHp),
+        (mortar, TargetingMode::FurthestAlongPath),
+    ] {
+        *app.world_mut().get_mut::<TargetingMode>(tower).unwrap() = mode;
+    }
+    // The flashes of the upgrades end before any damage, as they do in
+    // play: a flash ends on the color it started with.
+    update_until(&mut app, nothing_with::<UpgradeFlash>);
+    play_empty_wave(&mut app, |app| kill_in_game(app, gun, "Shambler", 3));
+
+    // A second ScrapGun, sold with a right click.
+    place(&mut app, "ScrapGun", 7);
+    point_at_cell(&mut app, cells[7]);
+    click(&mut app, MouseButton::Right);
+    assert_eq!(tower_on(&mut app, cells[7]), None, "sold");
+    play_empty_wave(&mut app, |app| {
+        damage_in_game(app, explosive, 0.5);
+        damage_in_game(app, mortar, 0.0);
+        kill_in_game(app, chain, "Runner", 2);
+    });
+    // A repair of the damaged Explosive.
+    upgrade_in_game(&mut app, explosive, &[KeyCode::KeyR]);
+    update_until(&mut app, nothing_with::<UpgradeFlash>);
+    play_empty_wave(&mut app, |app| {
+        kill_in_game(app, railgun, "Shambler", 4);
+        pick_up_in_game(app, gun, 300);
+    });
+    play_empty_wave(&mut app, |app| {
+        kill_in_game(app, gun, "Runner", 1);
+        damage_in_game(app, explosive, 0.5);
+    });
+
+    assert_eq!(phase(&app), PlayPhase::Building);
+    assert_eq!(app.world().resource::<WaveManager>().current_wave, 4);
+    (app, cells)
+}
+
+/// Records that the pile picked up the drop, worth `amount`, of a kill by
+/// `tower`, as `scrap_magnet_collect` does.
+fn pick_up_in_game(app: &mut App, tower: Entity, amount: u32) {
+    let killer = DamageSource::Tower(*component::<TowerId>(app, tower));
+    let world = app.world_mut();
+    world.resource_mut::<PileScrap>().amount += amount;
+    world.resource_mut::<PileGrowth>().total += amount;
+    world.resource_mut::<RunStats>().scrap_collected += amount;
+    world.write_message(ScrapCollected {
+        collector: Collector::Pile,
+        amount,
+        dropped_by: Some(killer),
+    });
+}
+
+/// The placed towers, by `TowerId`.
+fn towers_by_id(app: &mut App) -> std::collections::HashMap<TowerId, Entity> {
+    let world = app.world_mut();
+    world
+        .query::<(Entity, &TowerId)>()
+        .iter(world)
+        .map(|(tower, id)| (*id, tower))
+        .collect()
+}
+
+/// What a load restores of a tower exactly: its identity, state, tiers,
+/// cost and look.
+#[derive(Debug, PartialEq)]
+struct TowerFacts {
+    name: &'static str,
+    cell: IVec2,
+    state: TowerState,
+    targeting: Option<TargetingMode>,
+    cost: u32,
+    base_cost: u32,
+    tiers: [Option<u8>; 3],
+    position: Vec3,
+    color: Color,
+    /// Range rings, slow auras, collection auras and targeting labels.
+    children: [usize; 4],
+}
+
+fn tower_facts(app: &App, tower: Entity) -> TowerFacts {
+    let entity = app.world().entity(tower);
+    let children: Vec<Entity> = entity
+        .get::<Children>()
+        .map(|children| children.iter().collect())
+        .unwrap_or_default();
+    let count = |has: fn(EntityRef) -> bool| {
+        children
+            .iter()
+            .filter(|&&child| has(app.world().entity(child)))
+            .count()
+    };
+    TowerFacts {
+        name: entity.get::<TowerName>().unwrap().0,
+        cell: entity.get::<GridCell>().unwrap().coord,
+        state: *entity.get::<TowerState>().unwrap(),
+        targeting: entity.get::<TargetingMode>().copied(),
+        cost: entity.get::<TowerCost>().unwrap().0,
+        base_cost: entity.get::<BaseCost>().unwrap().0,
+        tiers: [
+            entity
+                .get::<UpgradeTrack<Primary>>()
+                .map(|track| track.tier),
+            entity.get::<UpgradeTrack<Pickup>>().map(|track| track.tier),
+            entity
+                .get::<UpgradeTrack<ReloadKind>>()
+                .map(|track| track.tier),
+        ],
+        position: entity.get::<Transform>().unwrap().translation,
+        color: entity.get::<Sprite>().unwrap().color,
+        children: [
+            count(|child| child.contains::<RangeRing>()),
+            count(|child| child.contains::<AuraVisual>()),
+            count(|child| child.contains::<CollectionAura>()),
+            count(|child| child.contains::<TargetingModeLabel>()),
+        ],
+    }
+}
+
+/// The values that a tower's blueprint and tiers give it, and its HP.
+fn tower_stats(app: &App, tower: Entity) -> Vec<(&'static str, f32)> {
+    let entity = app.world().entity(tower);
+    let mut stats = Vec::new();
+    if let Some(health) = entity.get::<TowerHealth>() {
+        stats.extend([("hp", health.current), ("max hp", health.max)]);
+    }
+    if let Some(turret) = entity.get::<Turret>() {
+        stats.extend([
+            ("damage", turret.damage.0),
+            ("range", turret.range.0),
+            ("cooldown", turret.cooldown.0.duration().as_secs_f32()),
+        ]);
+    }
+    if let Some(aoe) = entity.get::<AoEOnHit>() {
+        stats.extend([("aoe radius", aoe.radius), ("aoe damage", aoe.damage)]);
+    }
+    if let Some(slow) = entity.get::<SlowOnHit>() {
+        stats.extend([("slow range", slow.range.0), ("slow", slow.factor)]);
+    }
+    if let Some(collector) = entity.get::<ScrapCollector>() {
+        stats.push(("collect range", collector.range));
+    }
+    if let Some(chain) = entity.get::<ChainLightning>() {
+        stats.extend([
+            ("chain damage", chain.damage.0),
+            ("chain range", chain.primary_range.0),
+            ("arc range", chain.arc_range),
+        ]);
+    }
+    if let Some(cooldown) = entity.get::<ChainCooldown>() {
+        stats.push(("chain cooldown", cooldown.timer.duration().as_secs_f32()));
+    }
+    if let Some(reload) = entity.get::<ReloadSecs>() {
+        stats.push(("reload", reload.0));
+    }
+    stats
+}
+
+/// The cells that the nav grid blocks.
+fn blocked_cells(app: &mut App) -> HashSet<UVec3> {
+    let config = app.world().resource::<GridConfig>();
+    let (width, height) = (config.width, config.height);
+    let world = app.world_mut();
+    let grid = world.query::<&OrdinalGrid>().single(world).unwrap();
+    (0..width)
+        .flat_map(|x| (0..height).map(move |y| UVec3::new(x, y, 0)))
+        .filter(|&cell| grid.nav(cell) == Some(Nav::Impassable))
+        .collect()
+}
+
+/// The lines of the wave summary on screen.
+fn summary_texts(app: &mut App) -> Vec<String> {
+    let panel = single_with::<WaveSummaryPanel>(app);
+    component::<Children>(app, panel)
+        .iter()
+        .filter_map(|line| app.world().get::<Text>(line).map(|text| text.0.clone()))
+        .collect()
+}
+
+/// Sells `tower` as a right click does, and returns the scrap it refunds.
+fn sell_for(app: &mut App, tower: Entity) -> u32 {
+    let before = wallet(app);
+    app.world_mut()
+        .run_system_once(move |mut sales: TowerSales| sales.sell(tower))
+        .unwrap();
+    wallet(app) - before
+}
+
+/// The game sounds triggered, from when this is added.
+#[derive(Resource, Default)]
+struct SoundsPlayed(Vec<GameSound>);
+
+fn note_sound(sound: On<PlaySound>, mut played: ResMut<SoundsPlayed>) {
+    played.0.push(sound.0);
+}
+
+/// A run saved at wave 5 and loaded with L in a fresh game is the run that
+/// was saved: its grid, terrain and nav grid, its pile and wave, each
+/// tower with its derived stats and look, its stats and records, the
+/// summary of the wave before, and the next serial. The load spends
+/// nothing and writes no record.
+#[test]
+fn l_restores_the_saved_run_in_a_fresh_game() {
+    let (mut played, cells) = play_a_run_to_wave_5();
+    let saved = autosave(&played).clone();
+    let run = saved.run.as_ref().expect("Building wrote the autosave");
+    assert_eq!(run.wave, 4, "wave 5");
+    assert_eq!(run.towers.len(), 7, "the sold one is gone");
+    assert!(run.towers.iter().any(|tower| tower.rubble));
+    assert!(run.towers.iter().any(|tower| tower.hp == 0.5));
+    assert_eq!(run.stats.wave_records.len(), 4);
+    assert_eq!(run.stats.kills.values().sum::<u32>(), 10);
+    let scrap = wallet(&played);
+
+    let mut loaded = game_in_menu(saved.clone());
+    assert_eq!(
+        load_line(&mut loaded),
+        Some(format!("[L] Load: Wave 5, {scrap} scrap, 7 towers"))
+    );
+    loaded
+        .init_resource::<SoundsPlayed>()
+        .add_observer(note_sound);
+    type_key(&mut loaded, KeyCode::KeyL);
+
+    // The load: no scrap spent, no record of a placement, and the
+    // autosave that its Building phase writes is the one it loaded.
+    assert_eq!(game_state(&loaded), GameState::Playing);
+    assert_eq!(phase(&loaded), PlayPhase::Building);
+    assert_eq!(wallet(&loaded), scrap);
+    assert!(read_messages::<TowerPlaced>(&loaded).is_empty());
+    assert!(loaded.world().get_resource::<PendingLoad>().is_none());
+    assert_eq!(autosave(&loaded), &saved);
+    assert!(
+        nothing_with::<UpgradeFlash>(loaded.world()),
+        "a load flashes nothing"
+    );
+
+    // Both settle: the restored towers take their look, and the flashes of
+    // the upgrades bought end.
+    for app in [&mut played, &mut loaded] {
+        update_until(app, |world| {
+            nothing_with::<Restored>(world) && nothing_with::<UpgradeFlash>(world)
+        });
+    }
+
+    // The grid, its terrain, and the cells the nav grid blocks.
+    let grid = |app: &App| {
+        let config = app.world().resource::<GridConfig>();
+        (config.width, config.height)
+    };
+    assert_eq!(grid(&loaded), grid(&played));
+    assert_eq!(
+        loaded.world().resource::<TerrainMap>().cells,
+        played.world().resource::<TerrainMap>().cells
+    );
+    assert_eq!(blocked_cells(&mut loaded), blocked_cells(&mut played));
+
+    // The pile and the wave.
+    let pile = |app: &App| {
+        let world = app.world();
+        (
+            world.resource::<PileScrap>().amount,
+            world.resource::<PileGrowth>().total,
+            world.resource::<PileState>().radius,
+            world.resource::<WaveManager>().current_wave,
+        )
+    };
+    assert_eq!(pile(&loaded), pile(&played));
+
+    // Each tower.
+    let played_towers = towers_by_id(&mut played);
+    let loaded_towers = towers_by_id(&mut loaded);
+    let mut ids: Vec<&TowerId> = played_towers.keys().collect();
+    ids.sort_by_key(|id| (id.kind, id.serial));
+    assert_eq!(
+        loaded_towers.keys().collect::<HashSet<_>>(),
+        ids.iter().copied().collect::<HashSet<_>>()
+    );
+    for id in ids {
+        let (was, is) = (played_towers[id], loaded_towers[id]);
+        assert_eq!(tower_facts(&loaded, is), tower_facts(&played, was), "{id}");
+        let (was, is) = (tower_stats(&played, was), tower_stats(&loaded, is));
+        assert_eq!(was.len(), is.len(), "{id}: {was:?} {is:?}");
+        for ((name, was), (_, is)) in was.iter().zip(&is) {
+            assert!(
+                (was - is).abs() <= 1e-4 * was.abs().max(1.0),
+                "{id} {name}: {is}, saved {was}"
+            );
+        }
+    }
+
+    // A restored rubble tower played no sound and counted no rubble, and
+    // the load changed no cell of the nav grid as a placement does.
+    assert!(
+        !loaded
+            .world()
+            .resource::<SoundsPlayed>()
+            .0
+            .contains(&GameSound::TowerDestroyed)
+    );
+    let diagnostics = loaded.world().resource::<WaveDiagnostics>();
+    assert!(diagnostics.towers.rubble.is_empty());
+    assert!(diagnostics.towers.placed.is_empty());
+    assert_eq!(diagnostics.grid_changes, 0);
+
+    // The stats and the records.
+    let stats = |app: &App| {
+        let stats = app.world().resource::<RunStats>();
+        (
+            stats.kills.clone(),
+            [
+                stats.scrap_collected,
+                stats.scrap_spent,
+                stats.scrap_refunded,
+                stats.scrap_stolen,
+                stats.scrap_expired,
+                stats.towers_placed,
+                stats.upgrades,
+                stats.repairs,
+                stats.towers_sold,
+            ],
+        )
+    };
+    assert_eq!(stats(&loaded), stats(&played));
+    let survival = |app: &App| app.world().resource::<RunStats>().survival_time_secs;
+    assert!(survival(&loaded) >= saved_run(&loaded).stats.survival_secs);
+    assert_eq!(stats(&loaded).1[7], 1, "the repair");
+    // The records, with an open time as rubble from the start of the run:
+    // each app has its own clock.
+    let records = |app: &App| {
+        let start = app.world().resource::<RunStats>().start_time;
+        let mut records: Vec<TowerRecord> = app
+            .world()
+            .resource::<TowerRecords>()
+            .iter()
+            .map(|record| TowerRecord {
+                rubble_since: record
+                    .rubble_since
+                    .map(|since| ((since - start) * 1_000.0).round()),
+                ..record.clone()
+            })
+            .collect();
+        records.sort_by_key(|record| (record.id.kind, record.id.serial));
+        records
+    };
+    assert_eq!(records(&loaded), records(&played));
+    assert_eq!(records(&loaded).len(), 8, "the sold tower's record stays");
+    let gun_record = records(&loaded)
+        .into_iter()
+        .find(|record| record.id.kind == "ScrapGun" && record.id.serial == 1)
+        .unwrap();
+    assert!(gun_record.paid_off.is_some(), "{gun_record:?}");
+    assert!(
+        records(&loaded)
+            .iter()
+            .any(|record| record.rubble_since.is_some()),
+        "the Mortar is still rubble"
+    );
+    let enemy_types = |app: &App| {
+        let mut records: Vec<(&str, EnemyTypeRecord)> = app
+            .world()
+            .resource::<EnemyTypeRecords>()
+            .iter()
+            .map(|(kind, record)| (kind, record.clone()))
+            .collect();
+        records.sort_by_key(|(kind, _)| *kind);
+        records
+    };
+    assert_eq!(enemy_types(&loaded), enemy_types(&played));
+    assert_eq!(enemy_types(&loaded).len(), 2, "Shamblers and Runners");
+    let waves = |app: &App| {
+        let start = app.world().resource::<RunStats>().start_time;
+        let mut waves = wave_records(app).to_vec();
+        for delta in waves.iter_mut().flat_map(|wave| &mut wave.tower_deltas) {
+            delta.rubble_since = delta
+                .rubble_since
+                .map(|since| ((since - start) * 1_000.0).round());
+        }
+        waves
+    };
+    assert_eq!(waves(&loaded), waves(&played));
+
+    // The summary of wave 4, as the first Building phase after it showed.
+    let summary = summary_texts(&mut played);
+    assert!(summary[0].starts_with("== WAVE 4 DONE"), "{summary:?}");
+    assert_eq!(summary_texts(&mut loaded), summary);
+
+    // A sale of a restored tower refunds what it did before the save.
+    let gun = TowerId {
+        kind: "ScrapGun",
+        serial: 1,
+        cell: cells[0],
+    };
+    let refund = sell_for(&mut played, played_towers[&gun]);
+    assert_eq!(sell_for(&mut loaded, loaded_towers[&gun]), refund);
+    assert!(refund > 0);
+
+    // The next ScrapGun gets the serial after the sold one's.
+    let next = place_in_game(&mut loaded, "ScrapGun", cells[7]);
+    assert_eq!(component::<TowerId>(&loaded, next).serial, 3);
+}
+
+/// A Classic pile whose growth passed a step during a wave grows in the
+/// first frame of the next Building phase, and sells the tower in its
+/// way. The autosave is written as that phase starts, before the pile
+/// grows, so a load grows it in its first frame and sells the same tower.
+#[test]
+fn a_load_grows_the_pile_as_the_saved_run_did() {
+    let mut played = game_at_1280x720();
+    let center = played
+        .world()
+        .resource::<GridConfig>()
+        .center()
+        .truncate()
+        .as_ivec2();
+    let in_the_way = center + IVec2::X;
+    place_in_game(&mut played, "ScrapGun", in_the_way);
+    play_empty_wave(&mut played, |app| {
+        app.world_mut().resource_mut::<PileGrowth>().total = 1_000;
+    });
+    let saved = autosave(&played).clone();
+    let pile = saved.run.as_ref().unwrap().pile;
+    assert_eq!(
+        (pile.growth, pile.radius),
+        (1_000, 0),
+        "saved before it grew"
+    );
+    assert_eq!(saved.run.as_ref().unwrap().towers.len(), 1);
+
+    let mut loaded = game_in_menu(saved);
+    type_key(&mut loaded, KeyCode::KeyL);
+
+    for app in [&mut played, &mut loaded] {
+        assert_eq!(app.world().resource::<PileState>().radius, 1);
+        assert_eq!(tower_on(app, in_the_way), None, "sold");
+    }
+    assert_eq!(wallet(&loaded), wallet(&played));
+    let sold = |app: &App| {
+        let records = app.world().resource::<TowerRecords>();
+        records
+            .iter()
+            .map(|record| record.status)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(sold(&loaded), [TowerStatus::Sold]);
+    assert_eq!(sold(&played), [TowerStatus::Sold]);
 }

@@ -491,6 +491,34 @@ cost display colors its cost from `Spending::spendable`, so a refused
 purchase also looks unaffordable. While a Classic wave runs, a purchase must
 leave 1 scrap in the pile, so spending alone never loses the run (#103).
 
+## Autosave
+
+`src/save/` saves a Classic run as each Building phase starts, in the
+`Autosave` resource, and `L` in the main menu loads it. The store is Bevy's
+`bevy_settings`: `AutosaveStorePlugin` (only in `run()`) registers
+`Autosave` and adds `SettingsPlugin`, and writes the file when `Autosave`
+changes. Tests never add it: they insert `Autosave`.
+
+- `SavedRun` (`save/run.rs`) holds what the run setup can't rebuild, and
+  no tuning. It goes to TOML by reflection: strings for names, no
+  `Option`, maps with string keys. The format is `SavedRun`, the game
+  types it holds by reflection (`Terrain`, `TargetingMode`, `TowerStatus`,
+  `Matchup`, `EnemyCounts`, `ScrapFlow`, `TowerCounts`), the blueprint
+  names and the `UpgradeKind::LABEL`s: a change to any raises
+  `SAVE_VERSION`.
+- New run state that a Building phase has (a resource, a record field, a
+  tower component) goes in `SavedRun`, and its `OnEnter(GameState::Playing)`
+  setup reads `PendingLoad`, as `init_pile` and `init_stats` do. A time on
+  the clock (`Time::elapsed_secs`) is saved from the run's start.
+- A new upgrade track adds `TrackSavePlugin::<K>` next to its
+  `apply_track_upgrade::<K>`. A load writes one `UpgradeApplied<K>` from
+  tier 0 per track.
+- A tower that a load restores carries `Restored` for its first frame. A
+  system that reacts to an upgrade or a change of `TowerState` with an
+  effect of play only (a flash, a sound, a trigger that is counted) skips
+  a `Restored` tower; `settle_restored_towers` gives it its look.
+- Placement and a load share `placement::PlaceTower`.
+
 ## Build Commands
 
 ```bash

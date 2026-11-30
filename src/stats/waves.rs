@@ -41,7 +41,7 @@ use super::resources::RunStats;
 use super::towers::{TowerRecord, TowerRecords};
 
 /// The scrap that moved in a round.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Reflect, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ScrapFlow {
     /// Drops picked up, by the pile or by a tower.
     pub picked_up: u32,
@@ -70,7 +70,7 @@ impl ScrapFlow {
 }
 
 /// What happened to the towers in a round.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Reflect, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TowerCounts {
     pub placed: u32,
     /// Upgrades bought, on any track.
@@ -175,8 +175,9 @@ impl WaveRecord {
 }
 
 /// The record of each wave of the Classic run, oldest first. A fresh one is
-/// inserted when a run starts. Endless has no waves, so it has none.
-#[derive(Resource, Default, Debug)]
+/// inserted when a run starts, or the saved one when it is a load. Endless
+/// has no waves, so it has none.
+#[derive(Resource, Clone, Default, Debug)]
 pub struct WaveRecords {
     pub waves: Vec<WaveRecord>,
 }

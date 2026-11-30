@@ -21,6 +21,7 @@ use crate::grid::components::GridCell;
 use crate::grid::systems::world_to_grid;
 use crate::pile::resources::{EdgeCells, PileState};
 use crate::records::{DamageDealt, DamageSource};
+use crate::save::restore::PendingLoad;
 
 use super::components::{Terrain, TerrainMap};
 
@@ -265,16 +266,29 @@ fn build_terrain_map(
 }
 // ANCHOR_END: build_terrain_map
 
+/// Makes the rubble cells of `terrain_map` impassable, for a map that
+/// [`build_terrain_map`] did not make on `grid`.
+fn block_rubble(terrain_map: &TerrainMap, grid: &mut OrdinalGrid) {
+    for (&cell, &terrain) in &terrain_map.cells {
+        if terrain == Terrain::Rubble {
+            grid.set_nav(cell.as_uvec2().extend(0), Nav::Impassable);
+        }
+    }
+    grid.build();
+}
+
 // ANCHOR: generate_terrain
 /// ECS system that generates terrain and applies visuals to grid cells.
 ///
 /// Delegates data generation to [`build_terrain_map`], then inserts
-/// [`Terrain`] components and tints sprites.
+/// [`Terrain`] components and tints sprites. A load applies the saved
+/// cells instead of new ones.
 pub fn generate_terrain(
     mut commands: Commands,
     config: Res<GridConfig>,
     pile_state: Res<PileState>,
     edge_cells: Res<EdgeCells>,
+    load: Option<Res<PendingLoad>>,
     mut grid_query: Query<&mut OrdinalGrid>,
     mut cell_query: Query<(Entity, &GridCell, &mut Sprite)>,
 ) {
@@ -283,7 +297,14 @@ pub fn generate_terrain(
     };
     let mut rng = rand::rng();
 
-    let terrain_map = build_terrain_map(&config, &pile_state, &edge_cells, &mut grid, &mut rng);
+    let terrain_map = match load {
+        Some(load) => {
+            let terrain_map = load.run.terrain_map();
+            block_rubble(&terrain_map, &mut grid);
+            terrain_map
+        }
+        None => build_terrain_map(&config, &pile_state, &edge_cells, &mut grid, &mut rng),
+    };
 
     // Apply visuals.
     for (entity, grid_cell, mut sprite) in &mut cell_query {

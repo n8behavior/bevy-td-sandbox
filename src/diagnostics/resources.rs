@@ -21,7 +21,7 @@ pub fn kind_name(name: Option<&'static str>) -> &'static str {
 }
 
 /// What happened to the enemies of one kind in a window.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Reflect, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EnemyCounts {
     pub spawned: u32,
     pub killed: u32,

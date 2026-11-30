@@ -3,13 +3,25 @@ use bevy_northstar::prelude::*;
 
 use crate::camera::components::CameraController;
 use crate::common::constants::*;
+use crate::save::restore::PendingLoad;
 use crate::states::GameState;
 
 use super::components::*;
 
-pub fn compute_grid_config(mut commands: Commands, windows: Query<&Window>) {
+/// The grid of a run from the window size. A load keeps the saved grid
+/// size, and takes only `pixel_scale` from the window: a grid saved on a
+/// bigger window goes past the view, and the camera pans to it.
+pub fn compute_grid_config(
+    mut commands: Commands,
+    windows: Query<&Window>,
+    load: Option<Res<PendingLoad>>,
+) {
     let Ok(window) = windows.single() else { return };
-    let config = GridConfig::from_window(window.width(), window.height());
+    let mut config = GridConfig::from_window(window.width(), window.height());
+    if let Some(load) = load {
+        config.width = load.run.grid.width;
+        config.height = load.run.grid.height;
+    }
     info!(
         "Grid: {}x{} tiles, pixel_scale={}x ({}x{})",
         config.width,

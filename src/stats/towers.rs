@@ -25,7 +25,7 @@ use crate::states::GameMode;
 use crate::tower::components::TowerId;
 
 /// What a placed tower is now.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Reflect, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TowerStatus {
     #[default]
     Active,
@@ -64,7 +64,7 @@ impl RunMoment {
 pub struct ShownWave(pub Option<u32>);
 
 /// What a tower did to the enemies of one type, and what they did to it.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Reflect, Clone, Copy, Debug, Default, PartialEq)]
 pub struct Matchup {
     /// Health it removed from them, as [`TowerRecord::damage_dealt`].
     pub damage_dealt: f32,
@@ -250,7 +250,8 @@ impl TowerRecord {
 
 /// The record of each tower placed in this run, keyed by its `TowerId`.
 /// The only copy: no tower carries its stats, so a record survives the sale
-/// and the end of the run. A fresh one is inserted when a run starts.
+/// and the end of the run. A fresh one is inserted when a run starts, or
+/// the saved one when it is a load.
 ///
 /// The gameplay records (`crate::records`) update it in
 /// [`super::systems::count_tower_records`]. The few facts that no record
@@ -263,6 +264,18 @@ impl TowerRecord {
 /// round: [`Self::since`].
 #[derive(Resource, Clone, Default, Debug)]
 pub struct TowerRecords(HashMap<TowerId, TowerRecord>);
+
+/// The records of a saved run, each keyed by its `TowerId`.
+impl FromIterator<TowerRecord> for TowerRecords {
+    fn from_iter<I: IntoIterator<Item = TowerRecord>>(records: I) -> Self {
+        Self(
+            records
+                .into_iter()
+                .map(|record| (record.id, record))
+                .collect(),
+        )
+    }
+}
 
 impl TowerRecords {
     /// The record of `tower`, if it was placed in this run.

@@ -1,6 +1,7 @@
 pub mod resources;
 pub mod systems;
 
+use crate::save::restore::PendingLoad;
 use crate::states::{GameMode, GameState, PlayPhase};
 use bevy::prelude::*;
 
@@ -40,9 +41,10 @@ impl Plugin for WavePlugin {
     }
 }
 
-fn init_wave_manager(mut commands: Commands) {
+/// Starts a Classic run at its first wave, or at the saved wave for a load.
+fn init_wave_manager(mut commands: Commands, load: Option<Res<PendingLoad>>) {
     commands.insert_resource(resources::WaveManager {
-        current_wave: 0,
+        current_wave: load.map_or(0, |load| load.run.wave),
         waves: systems::generate_waves(),
         spawn_timer: Timer::from_seconds(1.0, TimerMode::Repeating),
         spawn_queue: Vec::new(),

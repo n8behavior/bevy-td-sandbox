@@ -7,7 +7,8 @@ use bevy::prelude::*;
 /// scrap, upgrade and repair counts as the difference of two copies.
 #[derive(Resource, Clone, Debug, Default)]
 pub struct RunStats {
-    /// `Time::elapsed_secs()` captured when the run begins.
+    /// `Time::elapsed_secs()` when the run began: for a load, now minus the
+    /// saved survival time.
     pub start_time: f32,
     /// Updated each frame: current elapsed minus `start_time`.
     pub survival_time_secs: f32,

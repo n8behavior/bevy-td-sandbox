@@ -8,7 +8,8 @@
 //!   between shots via `block_mortar_during_reload`.
 //! - **Unique stat**: `ReloadSecs` is the live reload duration.
 //! - **Unique upgrade dimension**: `ReloadKind` (key L) shrinks the reload
-//!   time via `apply_track_upgrade::<ReloadKind>` + `scale_reload_on_track`.
+//!   time via `apply_track_upgrade::<ReloadKind>` + `scale_reload_on_track`,
+//!   and an autosave keeps its tier (`TrackSavePlugin::<ReloadKind>`).
 //! - **Custom-fire observer**: `mortar_fire_observer` runs on
 //!   `TowerWantsToFire` and inserts `Reloading` after spawning the
 //!   projectile. Mortars carry the `CustomFire` marker so the default fire
@@ -27,6 +28,7 @@ use serde::Deserialize;
 
 use crate::common::constants::COLLECTION_AURA_COLOR;
 use crate::common::shapes::Shape;
+use crate::save::restore::TrackSavePlugin;
 use crate::states::{GameState, PlayPhase};
 use crate::tower::components::*;
 use crate::tower::events::TowerFired;
@@ -111,6 +113,7 @@ impl Plugin for MortarPlugin {
     fn build(&self, app: &mut App) {
         embedded_tuning!(app, MortarStats, "stats.ron");
         app.add_plugins(TowerStatsPlugin::<MortarStats>::default())
+            .add_plugins(TrackSavePlugin::<ReloadKind>::default())
             .add_message::<UpgradeApplied<ReloadKind>>()
             .add_systems(
                 Startup,

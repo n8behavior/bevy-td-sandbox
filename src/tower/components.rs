@@ -38,7 +38,7 @@ impl TowerState {
 
 /// Per-tower targeting priority. Only present on towers with active targeting
 /// (turret towers and chain lightning). Aura towers (TarPit, Magnet) don't get this.
-#[derive(Component, Default, Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Component, Reflect, Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TargetingMode {
     Closest,
     #[default]
@@ -139,8 +139,8 @@ impl fmt::Display for TowerId {
 }
 
 /// The last `TowerId::serial` handed out for each tower kind. Reset when a
-/// run starts.
-#[derive(Resource, Default)]
+/// run starts, or set to the saved serials for a load.
+#[derive(Resource, Default, Clone, Debug)]
 pub struct TowerSerials(HashMap<&'static str, u32>);
 
 impl TowerSerials {
@@ -150,7 +150,28 @@ impl TowerSerials {
         *serial += 1;
         *serial
     }
+
+    /// The last serial handed out for each kind that has one, in no order.
+    pub fn iter(&self) -> impl Iterator<Item = (&'static str, u32)> + '_ {
+        self.0.iter().map(|(&kind, &serial)| (kind, serial))
+    }
 }
+
+/// The serials of a saved run: the last one handed out for each kind.
+impl FromIterator<(&'static str, u32)> for TowerSerials {
+    fn from_iter<I: IntoIterator<Item = (&'static str, u32)>>(serials: I) -> Self {
+        Self(serials.into_iter().collect())
+    }
+}
+
+/// A tower that a load has just restored (`crate::save::restore`), until
+/// the end of its first frame, when `settle_restored_towers` gives it the
+/// look of its state. Meanwhile the systems that react to a tower's
+/// change leave out what only a change in play does: a restored upgrade
+/// does not flash the tower, and restored rubble plays no sound and
+/// triggers no `TowerBecameRubble`.
+#[derive(Component)]
+pub struct Restored;
 
 /// Marker for the selection ring child spawned on the inspected tower.
 #[derive(Component)]
@@ -383,6 +404,15 @@ pub struct TowerBlueprint {
 #[derive(Resource, Default)]
 pub struct TowerRegistry {
     pub blueprints: Vec<TowerBlueprint>,
+}
+
+impl TowerRegistry {
+    /// The blueprint named `name`, if one is registered.
+    pub fn lookup(&self, name: &str) -> Option<&TowerBlueprint> {
+        self.blueprints
+            .iter()
+            .find(|blueprint| blueprint.name == name)
+    }
 }
 
 // ---------------------------------------------------------------------------

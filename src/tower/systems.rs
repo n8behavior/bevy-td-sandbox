@@ -18,7 +18,7 @@ use crate::stats::towers::TowerRecords;
 
 use super::components::*;
 use super::events::{TowerBecameRubble, TowerFired, TowerWantsToFire};
-use super::upgrade::{Primary, UpgradeTrack, degradation_color};
+use super::upgrade::{Primary, UpgradeTrack, degradation_color, tier_color};
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -500,12 +500,14 @@ pub fn scrap_magnet_collect(
 /// turret-phase reset, remove upgrade flash, play sound) and trigger
 /// `TowerBecameRubble`. Per-capability observers listen on the event to
 /// despawn their own visual children (range rings, slow auras, collection
-/// auras).
+/// auras). A tower that a load restores as rubble did not just become it:
+/// [`settle_restored_towers`] gives it its look, with no sound and no
+/// trigger.
 pub fn on_tower_becomes_rubble(
     mut commands: Commands,
     mut rubble_towers: Query<
         (Entity, &mut Sprite, Option<&mut Turret>, &TowerState),
-        Changed<TowerState>,
+        (Changed<TowerState>, Without<Restored>),
     >,
 ) {
     for (entity, mut sprite, turret, state) in &mut rubble_towers {
@@ -523,6 +525,51 @@ pub fn on_tower_becomes_rubble(
 
         commands.trigger(PlaySound(GameSound::TowerDestroyed));
         commands.trigger(TowerBecameRubble { entity });
+    }
+}
+
+/// At the end of a restored tower's first frame, after its upgrades and
+/// its rings: gives it the look that play would have left it with, and
+/// drops its [`Restored`] mark. Rubble is grey and has no rings. A placed
+/// tower gets a range ring again only from a tier upgrade or a repair of
+/// rubble, and a save holds no repair, so a restored one at tier 0 loses
+/// the ring of its preview. Its color is its tier's, darkened by its
+/// damage.
+pub fn settle_restored_towers(
+    mut commands: Commands,
+    mut towers: Query<
+        (
+            Entity,
+            &TowerState,
+            &mut Sprite,
+            Option<&TowerColor>,
+            Option<&UpgradeTrack<Primary>>,
+            Option<&TowerHealth>,
+            Option<&Children>,
+        ),
+        With<Restored>,
+    >,
+    range_rings: Query<(), With<RangeRing>>,
+    auras: Query<(), Or<(With<AuraVisual>, With<CollectionAura>)>>,
+) {
+    for (tower, state, mut sprite, color, track, health, children) in &mut towers {
+        let rubble = *state == TowerState::Rubble;
+        let tier = track.map_or(0, |track| track.tier);
+        for &child in children.into_iter().flatten() {
+            let range_ring = range_rings.contains(child);
+            if (range_ring && (rubble || tier == 0)) || (rubble && auras.contains(child)) {
+                commands.entity(child).despawn();
+            }
+        }
+        if rubble {
+            sprite.color = RUBBLE_TOWER_COLOR;
+        } else if let Some(color) = color {
+            sprite.color = match health {
+                Some(health) => degradation_color(color.0, tier, health),
+                None => tier_color(color.0, tier),
+            };
+        }
+        commands.entity(tower).remove::<Restored>();
     }
 }
 

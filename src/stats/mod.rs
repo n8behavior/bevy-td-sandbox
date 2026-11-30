@@ -5,7 +5,7 @@
 //!
 //! [`systems::init_stats`] inserts a zeroed `RunStats`, and empty
 //! `TowerRecords`, `EnemyTypeRecords` and `WaveRecords`, on
-//! `OnEnter(Playing)`. [`systems::on_enemy_died_stats`] observes
+//! `OnEnter(Playing)`, or the saved ones for a load (`crate::save`). [`systems::on_enemy_died_stats`] observes
 //! [`EnemyDied`](crate::enemy::events::EnemyDied) to increment per-type
 //! kill counters, [`systems::on_enemy_escaped_stats`] counts the scrap
 //! that escaping thieves carry off, and [`systems::track_survival_time`]

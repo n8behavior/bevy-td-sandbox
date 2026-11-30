@@ -27,6 +27,7 @@ pub mod targeting;
 pub mod tuning;
 pub mod upgrade;
 
+use crate::save::restore::TrackSavePlugin;
 use crate::shader::{CircleMaterial, CircleMesh};
 use crate::states::{GameState, PlayPhase};
 use crate::tuning::{Tuned, TuningReloadSystems, embedded_tuning};
@@ -247,6 +248,10 @@ fn reinsert_collection_aura_on_repair(
     commands.entity(trigger.entity).insert(new);
 }
 
+/// The systems that spawn a tower's rings from its ring configs.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TowerRingSystems;
+
 /// Sort tower blueprints by key so the menu order matches key assignments,
 /// regardless of which Startup `register` system ran first.
 fn sort_blueprints(mut registry: ResMut<TowerRegistry>) {
@@ -341,6 +346,10 @@ impl Plugin for TowerPlugin {
                     .chain()
                     .run_if(in_state(GameState::Playing)),
             )
+            .add_plugins((
+                TrackSavePlugin::<upgrade::Primary>::default(),
+                TrackSavePlugin::<upgrade::Pickup>::default(),
+            ))
             .add_systems(
                 Update,
                 (
@@ -356,6 +365,9 @@ impl Plugin for TowerPlugin {
                 )
                     .run_if(in_state(GameState::Playing)),
             )
+            // After the upgrades and repairs, which insert ring configs
+            // again: a ring spawns in the frame of its config, so a
+            // restored upgrade never finds an old ring to replace.
             .add_systems(
                 Update,
                 (
@@ -363,6 +375,8 @@ impl Plugin for TowerPlugin {
                     spawn_aura_rings,
                     spawn_collection_aura_rings,
                 )
+                    .in_set(TowerRingSystems)
+                    .after(upgrade::apply_repair)
                     .run_if(in_state(GameState::Playing)),
             )
             .add_systems(
@@ -379,6 +393,14 @@ impl Plugin for TowerPlugin {
                     systems::on_tower_becomes_rubble,
                     systems::update_tower_degradation_visual,
                 )
+                    .run_if(in_state(GameState::Playing)),
+            )
+            .add_systems(
+                Update,
+                systems::settle_restored_towers
+                    .after(TowerRingSystems)
+                    .after(systems::on_tower_becomes_rubble)
+                    .after(systems::update_tower_degradation_visual)
                     .run_if(in_state(GameState::Playing)),
             );
     }
